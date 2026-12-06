@@ -1,0 +1,15 @@
+\begin{abstract}
+% Alternative suggestion: 
+Reliable operation of autonomous vehicles requires the fusion of complementary sensor modalities for safe operation under adverse conditions.
+% Reliable autonomous navigation has to rely on large-scale datasets of multiple sensor modalities to assure safe operation under deployment conditions.
+Traffic simulation engines and generative models have enabled the production of photorealistic camera images at scale but the physical interactions of radar signals make image-coupled simulation computationally demanding.
+Here, we present a conditional generative model for synthesizing bird's eye view radar point clouds conditioned on camera images.
+Our approach C3P-dar (\textbf{C}onditional \textbf{P}oisson \textbf{P}oint \textbf{P}rocesses for Ra\textbf{dar}) follows likelihood-based training, samples point clouds efficiently and defines a natural point count estimator.
+% End-to_end might have started to get a bad rep. Lets say self-supervised
+% Our Poisson point process-based approach is trained end-to-end on a likelihood loss and allows for efficient sampling as well as a natural estimator for the number of Radar points that are measured in the input scene.
+Attaching marks to predicted point constellations models radar cross section and Doppler attributes.
+We show empirically that our model outperforms previous state-of-the-art models on the public MAN TruckScenes dataset.
+Our observations motivate a wider evaluation protocol for conditional generative point cloud models which we evaluate in addition to established metrics.
+% We show empirically that our model substantially improves point-count accuracy while also improving spatial accuray. The number of radar detections is highly scene-dependent and is therefore essential for a faithful representation of a radar point cloud.
+Choosing slim architectures leads to new state-of-the-art models with about 4 times faster inference.
+\end{abstract}

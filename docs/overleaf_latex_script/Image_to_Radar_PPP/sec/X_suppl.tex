@@ -1,0 +1,535 @@
+\clearpage
+\setcounter{page}{1}
+\maketitlesupplementary
+
+\section{Rationale}
+\label{sec:rationale}
+% 
+Having the supplementary compiled together with the main paper means that:
+% 
+\begin{itemize}
+\item The supplementary can back-reference sections of the main paper, for example, we can refer to \cref{sec:intro};
+\item The main paper can forward reference sub-sections within the supplementary explicitly (e.g. referring to a particular experiment); 
+\item When submitted to arXiv, the supplementary will already included at the end of the paper.
+\end{itemize}
+% 
+To split the supplementary pages from the main paper, you can use \href{https://support.apple.com/en-ca/guide/preview/prvw11793/mac#:~:text=Delete%20a%20page%20from%20a,or%20choose%20Edit%20%3E%20Delete).}{Preview (on macOS)}, \href{https://www.adobe.com/acrobat/how-to/delete-pages-from-pdf.html#:~:text=Choose%20%E2%80%9CTools%E2%80%9D%20%3E%20%E2%80%9COrganize,or%20pages%20from%20the%20file.}{Adobe Acrobat} (on all OSs), as well as \href{https://superuser.com/questions/517986/is-it-possible-to-delete-some-pages-of-a-pdf-document}{command line tools}.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\clearpage
+\setcounter{page}{1}
+\maketitlesupplementary
+
+{\color{blue}
+Unsere Versprechen aus dem Hauptteil:
+\begin{itemize}
+    \item[()] Model-specific training settings, compute, and final checkpoints are documented in the appendix (ll 302)
+    \item[()] The DA-metrics are based on 1-to-1 matching between ground truth and sample; we provide thresholds and assignment details in the appendix (ll 345)
+\end{itemize}
+
+Was es bereits (mehr oder weniger ausführlich) gibt und eventuell erweitert/vervollständigt werden sollte:
+\begin{itemize}
+    \item[()] Implementation details of transformer architectures
+    \item[()] compute setup
+    \item[()] evaluation protocol
+    \item[()] model formulation
+    \item[()] extended numerical results: update mit den jüngsten Auswertungen von Jonas; eventuell Plots, welche es nicht in den Hauptteil geschafft haben; weitere Visualisierungen von welchen wir einzelne gepickt haben für den Hauptteil
+\end{itemize}
+}
+
+\vspace{1cm}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+We provide implementation and training details for the models in Section~\ref{sec:experimental_setup} and evaluation details for Section~\ref{sec:evaluation_metrics}.
+We also report additional quantitative and qualitative results for Section~\ref{sec:results}.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\section{Implementation Details}
+\label{supp:implementation}
+% Additional model and training settings.
+% VoxelNeXt input preparation and scoring.
+% Parameter-count and runtime measurement procedures.
+
+\subsection{Dataset and Camera-Derived Conditioning}
+
+\paragraph{Dataset Specifications.}
+We use MAN TruckScenes~\cite{fent2024neurips-man} with the data selection described in \cref{sec:experimental_setup}.
+This gives 83,554 training frames from 431 scenes and 1,906 annotated validation frames from 49 scenes.
+We exclude the final frame of each scene because optical-flow estimation requires a subsequent camera frame.
+
+\paragraph{Camera-Derived Conditioning.}
+All models use the camera-derived conditioning pipeline of RadarGen~\cite{borreda2026radargen}, as outlined in \cref{sec:experimental_setup}.
+The pipeline constructs three aligned BEV maps representing appearance, semantics, and radial velocity from calibrated multi-view images at \(t\) and \(t+\Delta t\), using UniDepthV2~\cite{piccinelli2025unidepthv2} for depth estimation, Mask2Former~\cite{cheng2022masked} for semantic segmentation, and UniFlowMatch~\cite{zhang2025ufm} for optical-flow estimation.
+The resulting stack of features illustrated in \cref{fig:sana_architecture} (left at the bottom) acts as the model input $C$ described in \cref{sec:method}.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\subsection{Model Architecture}
+\paragraph{C3P-dar loss reference (RadarGen adaptation).}
+Our first predictor adapts the SANA-based model used by RadarGen. 
+It comprises a DC-AE encoder--decoder~\cite{chen2025deep} and a diffusion transformer (DiT) initialized with pretrained SANA weights~\cite{xie2024sana}. 
+RadarGen trains its DiT to denoise radar target latents using diffusion in latent space. 
+Our PPP and mark losses are instead defined on the predicted BEV intensity and mark fields and the observed radar detections. 
+These losses therefore cannot be evaluated in latent space but require predictions decoded into BEV space.
+Accordingly, \textit{we train the transformer as a one-shot field predictor rather than as a latent-diffusion denoiser}.
+
+To implement this one-shot prediction, we make three changes to RadarGen’s SANA model. 
+First, we unfreeze the output decoder and train it jointly with the DiT, while keeping the DC-AE encoder frozen.
+Second, we bypass the original 1152-to-32-channel projection bottleneck between the transformer and decoder. 
+Third, we remove the noisy radar-latent input, making the prediction deterministic for a given conditioning input.
+
+We retain RadarGen's conditioning structure.
+The three conditioning maps are encoded separately, and their latent representations are concatenated and supplied to each output stream alongside a learned embedding identifying the field to be predicted. 
+The streams are processed jointly by attention, then decoded into the log-intensity, RCS, and radial-velocity fields.
+
+\paragraph{DINOv3-Transformer (C3P-dar-Dv3).}
+For our DINOv3-based predictor, we use a pretrained DINOv3 ViT-S/16 image encoder with modality-specific LoRA adapters to process the three conditioning maps separately. 
+We concatenate the three resulting 384-channel feature grids into a 1152-channel representation, which a separate 12-layer Transformer neck fuses and refines using a 1152-dimensional residual stream, four self-attention heads of dimension 128 each, and a parallel MLP branch with hidden dimension 128. 
+A prediction head uses PixelShuffle upsampling~\cite{Shi_2016_CVPR} and window attention to produce the three output fields.
+We train the image encoder, adapters, neck, and prediction head jointly.
+
+The conditioning maps use \(512\times512\) grids, as do the output fields of the SANA-based predictor. The DINOv3 predictor instead outputs \(1024\times1024\) fields over the same BEV extent, doubling the resolution along each axis. We use this higher resolution because the \(512\times512\) predictions appeared spatially coarse. 
+The PPP and mark losses are evaluated on each model's output grid, with detections assigned to the corresponding cells.
+
+\paragraph{ResNet-50-Transformer (C3P-dar-RN50).}
+We also evaluate an ImageNet-pretrained ResNet-50 image encoder. 
+A shared learned \(1\times1\) projection maps each conditioning map's features to 384 channels.
+We concatenate the three feature grids into a 1152-channel representation. 
+A 12-layer Transformer neck processes these features using a 1152-dimensional residual stream, nine self-attention heads of dimension 128 each, and a parallel MLP branch with hidden dimension 4608. 
+The prediction head has the same architecture as that of C3P-dar-Dv3.
+Its output fields use a \(1024\times1024\) grid over the same BEV domain.
+
+\subsection{Training Settings}
+\label{sec:training_settings}
+
+All three models use seed 42 and shuffled training data.
+We disable gradient accumulation and conditioning dropout.
+Between allocations, we resume training from the previous checkpoint, restoring model parameters and optimizer states.
+
+\paragraph{RadarGen adaptation.}
+We initialize the transformer from the pretrained SANA-600M-512px-MultiLing checkpoint.\footnote{\url{https://huggingface.co/Efficient-Large-Model/Sana_600M_512px/blob/main/checkpoints/Sana_600M_512px_MultiLing.pth}}
+We initialize the conditioning encoder and output decoder from a separate pretrained DC-AE-f32c32-SANA-1.1 checkpoint.\footnote{\url{https://huggingface.co/mit-han-lab/dc-ae-f32c32-sana-1.1}} 
+The conditioning encoder remains frozen, while the transformer and adapted output decoder are trained jointly. 
+The decoder's new \(1152\)-to-\(1024\)-channel input convolution is randomly initialized. 
+SANA includes a text-conditioning pathway. Following RadarGen, we supply a fixed empty-prompt embedding computed using frozen Gemma-2-2B-it~\cite{gemmateam2024gemma2}.
+
+We use CAME~\cite{luo2023came} with a global batch size of 64 (four samples per GPU). 
+After linear warmup over 200 optimizer updates, the learning rate remains constant at \(10^{-4}\). The optimizer uses \(\beta=(0.9,0.999,0.9999)\), \(\epsilon=(10^{-30},10^{-16})\), and zero weight decay. We clip the gradient norm at 0.1.
+
+\paragraph{C3P-dar-Dv3.}
+We initialize the image encoder from the pretrained DINOv3 ViT-S/16 LVD-1689M weights.\footnote{\url{https://huggingface.co/timm/vit_small_patch16_dinov3.lvd1689m}}
+The modality-specific LoRA adapters, transformer neck, and prediction head are randomly initialized. 
+All model parameters are trained jointly.
+The LoRA adapters use rank 16 and scaling parameter \(\alpha=32\).
+
+We use AdamW~\cite{loshchilov2019decoupled} with a global batch size of 384 (24 samples per GPU).
+The learning rate increases linearly during the first 200 optimizer updates and then remains constant at \(10^{-5}\). 
+The optimizer uses \(\beta=(0.9,0.999)\), \(\epsilon=10^{-8}\), and weight decay 0.01. The gradient-norm clipping threshold is 1.0.
+
+\paragraph{C3P-dar-RN50.}
+We initialize the ResNet-50 image encoder from the torchvision ResNet-50 ImageNet-1K V2 weights.\footnote{\url{https://download.pytorch.org/models/resnet50-11ad3fa6.pth}} The feature projection, Transformer neck, and prediction head are randomly initialized. All model parameters are trained jointly.
+
+We use AdamW with a global batch size of 320, corresponding to 20 samples per GPU. The learning rate increases linearly during the first 200 optimizer updates and then remains constant at \(10^{-4}\). The optimizer uses \(\beta=(0.9,0.999)\), \(\epsilon=10^{-8}\), and weight decay 0.01. The gradient-norm clipping threshold is 1.0.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\subsection{Compute and Evaluated Checkpoints}
+
+\paragraph{Compute Setup.}
+\label{sec:compute_setup}
+
+We train on JUPITER at the Jülich Supercomputing Centre using 16 NVIDIA GH200 GPUs across four nodes and bfloat16 mixed precision. Each model is trained in two successive allocations of approximately 12 hours each. Table~\ref{tab:training_compute} reports the combined elapsed allocation time and corresponding GPU-hours.
+
+\begin{table}[ht]
+\centering
+\small
+\caption{Compute used for the reported training runs.}
+\label{tab:training_compute}
+\begin{tabular}{lrrr}
+\hline
+Model & Elapsed time & GPU-hours & Epochs \\
+\hline
+RadarGen adaptation & 23\,h 43\,min 28\,s & 379.6 & 44.45 \\
+C3P-dar-Dv3 & 23\,h 39\,min 52\,s & 378.6 & 94.47 \\
+C3P-dar-RN50 & 23\,h 40\,min 50\,s & 378.9 & 95.53 \\
+\hline
+\end{tabular}
+\end{table}
+
+\paragraph{Evaluated Checkpoints.}
+\label{sec:final_checkpoints}
+
+For each model, we use the final checkpoint of the second training allocation. Each allocation uses an 11.8-hour training-time limit to remain within the cluster's 12-hour wall-time limit, so the total number of optimizer updates varies between models. The update counts below are cumulative across both allocations.
+
+We evaluate the RadarGen adaptation using the final checkpoint after 58,057 optimizer updates, released as \texttt{c3p-dar-sana.pth}.
+% TODO: Hugging Face link to checkpoint
+% /e/scratch/nxtaim-1/huber7/work_dirs_RadarGen/train/2867524_ablation_dit_dcae_no_bottleneck_resume_4nodes/checkpoints/epoch_44_step_58057.pth
+We evaluate C3P-dar-Dv3 using the final checkpoint after 20,595 optimizer updates, released as \texttt{c3p-dar-dv3.pth}.
+% TODO: Hugging Face link to checkpoint
+% /e/scratch/nxtaim-1/huber7/work_dirs_RadarGen/train/2867528_ablation_dino_neck_compact_resume_4nodes/checkpoints/epoch_94_step_20595.pth
+We evaluate C3P-dar-RN50 using the final checkpoint after 25,030 optimizer updates, released as \texttt{c3p-dar-rn50.pth}.
+% TODO: Hugging Face link to checkpoint
+% /e/scratch/nxtaim-1/huber7/work_dirs_RadarGen/train/2882612_ablation_resnet50_backbone_resume_4nodes/checkpoints/epoch_95_step_25030.pth
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\section{Evaluation Protocol Details}
+\label{sec:supp_evaluation}
+
+We provide implementation details for the evaluation protocol introduced in Section~\ref{sec:evaluation_metrics} and define the additional metrics reported in the supplementary tables \cref{tab:supp_main,tab:supp_precision_recall,tab:supp_count_fidelity,tab:radargen_entire,tab:radargen_foreground,tab:radargen_detection}.
+
+\subsection{Evaluation Setup and Aggregation}
+
+We evaluate all methods on the same 1,906 annotated validation frames. We generate three point clouds per frame using seed 42.
+For C3P-dar, the predicted fields remain fixed across draws, and randomness enters through Poisson sampling.
+For RadarGen, each draw generates separate density and mark maps.
+
+Whole-scene metrics are computed per frame and draw and then averaged.
+Per-box metrics are averaged over eligible boxes and draws.
+Reported standard deviations describe variation over these frame--draw or box--draw pairs.
+Where the precision--recall tables report standard errors, these are clustered by scene.
+Chamfer distance, MMD, precision, recall, F1, and IoU are undefined when either point cloud is empty.
+We exclude those  cases from computing the averages.
+Count metrics do include empty point clouds.
+
+\subsection{Metric Implementation Details}
+
+\paragraph{Distance-and-attribute matching.}
+A generated detection (out of $\widetilde{N}$ generated points in total) and an observed detection (out of $N$ ground truth points in total) form a valid pair if their BEV distance is at most \(1\,\mathrm{m}\), their absolute RCS difference is at most \(8\,\mathrm{dBsm}\), and their absolute signed Doppler difference is at most \(2.5\,\mathrm{m\,s^{-1}}\).
+All three conditions must hold simultaneously for both detections to be a valid pair.
+We compute a bipartite matching that maximizes the number $M$ of valid pairs, so each detection participates in at most one match.
+Precision $M / \widetilde{N}$ is the number of matches divided by the generated count.
+Recall $M/N$ is the number of matches divided by the observed count.
+If each generated point finds a match in the ground truth, Precision equals 1 and likewise, if each ground truth point finds a match in the generated points, Recall equals 1.
+Both are 1 simultaneously if and only if there is an exact one-to-one match between observed and generated detections.
+The F1 score is computed per frame and draw before averaging as the harmonic mean between Precision and Recall.
+Position-only matching omits the mark constraints.
+
+\paragraph{Mark MAE.}
+For all methods, we read the predicted marks from the grid cell containing each ground-truth detection.
+Each observed detection contributes separately, including detections sharing a cell.
+Absolute errors are averaged over detections within each frame and then over frames and draws.
+RCS errors are measured in \(\mathrm{dBsm}\), and Doppler errors compare signed velocities in \(\mathrm{m\,s^{-1}}\).
+These scores evaluate the mark fields without sampling points, although RadarGen's mark maps vary across draws.
+
+\paragraph{Foreground metrics.}
+We use the BEV footprints of annotated boxes with recorded visibility above \(60\%\) and centers inside the BEV domain.
+Foreground Chamfer distance, count similarity, and hit rate include all eligible object categories.
+Chamfer distance requires both observed and generated points inside the box.
+Count similarity is \(\min(N, M)/\max(N, M)\), with a value of one when both counts are zero.
+Here, $N$ is the number of observed and $M$ the number of generated points in the footprints.
+Hit rate is the fraction of boxes containing observed points that also contain generated points, counted across all frames and draws.
+
+\paragraph{Additional geometric metrics.}
+Full-feature Chamfer distance uses \((x,y,\mathrm{RCS},\mathrm{Doppler})\), with each feature normalized to its configured range. These ranges are \([-50,50]\,\mathrm{m}\) for both spatial coordinates, \([-20,66]\,\mathrm{dBsm}\) for RCS, and \([-120,120]\,\mathrm{m\,s^{-1}}\) for Doppler.
+The resulting distance is dimensionless.
+Proximity-based IoU is \(PR/(P+R-PR)\), where \(P\) and \(R\) are the fractions of generated and observed points with a nearest neighbor less than \(1\,\mathrm{m}\) away (position-only matching).
+It is zero when \(PR=0\) and does not require one-to-one correspondence.
+
+\paragraph{MMD implementation.}
+For the MMD kernel defined in Section~\ref{sec:evaluation_metrics}, we compute \(\sigma\) as the mean squared distance between distinct points in the combined observed and generated point clouds.
+The five Gaussian kernels use bandwidths \(\sigma/4\), \(\sigma/2\), \(\sigma\), \(2\sigma\), and \(4\sigma\).
+For class-wise foreground MMD, we transform points into box-local coordinates and pool them across frames and draws.
+We randomly subsample each collection to at most 4,000 points using seed 0 and report one score per class for cars, trucks, and trailers.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\subsection{Quantitative Effects of Over-Sampling}
+
+We evaluate fixed point budgets \(b\) on the full validation set using three draws per frame.
+If fewer than \(b\) positive cells are available in RadarGen's deconvolved point map, we exclude that frame draw from the averages for this budget.
+For each budget, we average precision, recall, F1, and RCS-MMD over all frames and draws for which that budget is feasible.
+Hit rate is the fraction of boxes containing observed detections that also contain generated detections, counted across those frames and draws.
+
+\subsection{Downstream Object Detection}
+
+We apply the same geometric input conversion to generated point clouds and the real-radar reference.
+Points receive a height of \(1\,\mathrm{m}\) in the vehicle frame and are transformed into the RADAR\_LEFT\_SIDE sensor frame.
+VoxelNeXt receives \((x,y,z,\mathrm{RCS},|\mathrm{Doppler}|)\).
+We compute detection scores over the full validation set for each of three draws and report their mean and sample standard deviation.
+The real-radar reference is evaluated once.
+
+\subsection{Runtime}
+We measure latency on an NVIDIA GH200 at batch size one using the same 110 validation frames for all models.
+The first ten frames serve as warmup, and the remaining 100 determine the reported mean and sample standard deviation.
+Timing starts with normalized conditioning maps on the GPU and ends with the generated point cloud on the CPU.
+It includes field or map prediction, output transfer, and point sampling or recovery.
+CUDA operations are synchronized at the timing boundaries.
+Camera-to-BEV preprocessing, data loading, and model loading are excluded.
+
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\section{Extended Quantitative Results}
+\label{sec:supp_quantitative}
+
+We extend the main-paper tables with standard deviations, standard errors, and additional whole-scene, foreground, and downstream detection metrics.
+
+\subsection{Whole-Scene Generation}
+
+Tables~\ref{tab:supp_main} and~\ref{tab:supp_count_fidelity} add standard deviations to the main-paper results.
+Noteworthy are the exceedingly high standard deviations in the RCS and Doppler MMD metrics, but also the poisition MMD, which make direct comparisons statistically questionable.
+Meanwhile, the introduced MAE metrics for both attributes behave somewhat better but also exhibit comparably high standard deviations which suggests that attribute regression is a 
+Table~\ref{tab:supp_precision_recall} reports standard errors for precision, recall, and F1.
+Table~\ref{tab:radargen_entire} follows RadarGen's whole-scene evaluation table and adds our models, including full-feature Chamfer distance and IoU.
+
+RadarGen achieves lower RCS-MMD, whereas the C3P-dar variants achieve lower RCS MAE at observed detection locations.
+
+\subsection{Foreground Evaluation}
+
+Table~\ref{tab:radargen_foreground} follows RadarGen's foreground evaluation table and adds our models.
+It reports geometry, count similarity, hit rate, and class-wise MMD.
+
+\subsection{Downstream Object Detection}
+
+Table~\ref{tab:radargen_detection} follows RadarGen's supplementary detection table and adds our models.
+It extends our main-paper results with class-wise AP and the error components used to compute NDS.
+These measure errors in object position (mATE), size (mASE), orientation (mAOE), velocity (mAVE), and motion state (mAAE).
+
+\section{Additional Qualitative Results}
+\label{sec:supp_qualitative}
+
+We show additional examples of point-cloud generation and downstream detection to complement Section~\ref{sec:results}.
+
+\subsection{Radar Point-Cloud Generation}
+
+Figures~\ref{fig:dv3-qualitative-1}, \ref{fig:dv3-qualitative-3}, and~\ref{fig:dv3-qualitative-4} compare C3P-dar-Dv3 and RadarGen on motorway and urban scenes.
+
+\subsection{Downstream Object Detection}
+
+Figure~\ref{fig:voxelnext-qualitative-1} shows VoxelNeXt detections on real and generated radar in regular street scenes.
+Figure~\ref{fig:voxelnext-qualitative-2} shows detector errors on real radar, illustrating a limitation of using detection scores to assess generation quality.
+
+
+% ============================================================
+% METRICS with std
+% ============================================================
+
+\begin{sidewaystable*}[p]
+\centering
+\caption{Core point cloud metrics (Position, RCS, Doppler) as well as annotated Object Detection and Cost metrics for all model variants. 
+Values are shaded from worst (light gray) to best (black and underlined), * means reported in \cite{borreda2026radargen}, and ${}^\dagger$ was proposed by \cite{borreda2026radargen}.}
+\label{tab:supp_main}
+\resizebox{\textheight}{!}{%
+\begin{tabular}{lcccccccccccc}
+\toprule
+ & \multicolumn{2}{c}{Position} & \multicolumn{2}{c}{RCS} & \multicolumn{2}{c}{Doppler} & \multicolumn{3}{c}{Detection} & \multicolumn{3}{c}{Cost} \\
+\cmidrule(lr){2-3} \cmidrule(lr){4-5} \cmidrule(lr){6-7} \cmidrule(lr){8-10} \cmidrule(lr){11-13}
+Model & CD${}^\dagger$ $\downarrow$ & MMD${}^\dagger$ $\downarrow$ & MAE $\downarrow$ & MMD${}^\dagger$ $\downarrow$ & MAE $\downarrow$ & MMD${}^\dagger$ $\downarrow$ & Hit rate${}^\dagger$ $\uparrow$ & mAP${}^\dagger$ $\uparrow$ & NDS${}^\dagger$ $\uparrow$ & Params $\downarrow$ & Training $\downarrow$ & Inference $\downarrow$ \\
+ & \hspace{-5pt}[m] &  & \hspace{-5pt}[dBsm] &  & \hspace{-5pt}[m/s] &  & \hspace{-5pt}[\%] &  &  & \hspace{-5pt}[M] & \hspace{-5pt}[GPUh] & \hspace{-5pt}[s] \\
+\midrule
+% RadarGen
+RadarGen \cite{borreda2026radargen} & \textcolor[HTML]{666666}{1.68*} & \textcolor[HTML]{5E5E5E}{0.056*} & -- & \textcolor[HTML]{020202}{0.09*} & -- & \textcolor[HTML]{808080}{0.31*} & \textcolor[HTML]{1F1F1F}{66*} & \textcolor[HTML]{3A3A3A}{0.11*} & \textcolor[HTML]{474747}{0.30*} & \textcolor[HTML]{565656}{592*} & 384* (L40) & \textcolor[HTML]{808080}{1.5*} \\
+\quad reproduced & \textcolor[HTML]{575757}{1.669 $\pm$ 0.383} & \textcolor[HTML]{808080}{0.0582 $\pm$ 0.0579} & \textcolor[HTML]{808080}{6.07 $\pm$ 2.11} & \underline{\textcolor[HTML]{000000}{0.087 $\pm$ 0.157}} & \textcolor[HTML]{808080}{3.17 $\pm$ 1.68} & \textcolor[HTML]{808080}{0.308 $\pm$ 0.703} & \underline{\textcolor[HTML]{000000}{67.13}} & \textcolor[HTML]{6C6C6C}{0.0876 $\pm$ 0.0016} & \textcolor[HTML]{6B6B6B}{0.2830 $\pm$ 0.0023} & \textcolor[HTML]{7E7E7E}{829.7} & -- & \textcolor[HTML]{808080}{1.062 $\pm$ 0.022} \\
+\quad C3P-dar loss & \textcolor[HTML]{808080}{1.698 $\pm$ 0.485} & \textcolor[HTML]{525252}{0.0552 $\pm$ 0.0671} & \textcolor[HTML]{252525}{5.03 $\pm$ 2.08} & \textcolor[HTML]{2D2D2D}{0.147 $\pm$ 0.171} & \textcolor[HTML]{212121}{2.12 $\pm$ 1.41} & \textcolor[HTML]{4C4C4C}{0.231 $\pm$ 0.491} & \textcolor[HTML]{808080}{62.48} & \textcolor[HTML]{090909}{0.1326 $\pm$ 0.0017} & \textcolor[HTML]{040404}{0.3313 $\pm$ 0.0010} & \textcolor[HTML]{808080}{840.0} & 379 (GH200) & \underline{\textcolor[HTML]{000000}{0.163 $\pm$ 0.018}} \\
+\midrule
+% C3P-dar
+C3P-dar-Dv3 & \underline{\textcolor[HTML]{000000}{1.608 $\pm$ 0.386}} & \textcolor[HTML]{020202}{0.0499 $\pm$ 0.0563} & \underline{\textcolor[HTML]{000000}{4.61 $\pm$ 1.76}} & \textcolor[HTML]{808080}{0.257 $\pm$ 0.154} & \underline{\textcolor[HTML]{000000}{1.75 $\pm$ 1.03}} & \textcolor[HTML]{060606}{0.129 $\pm$ 0.296} & \textcolor[HTML]{131313}{66.45} & \textcolor[HTML]{808080}{0.0783 $\pm$ 0.0020} & \textcolor[HTML]{808080}{0.2733 $\pm$ 0.0040} & \underline{\textcolor[HTML]{000000}{80.6}} & 378 (GH200) & \textcolor[HTML]{0D0D0D}{0.253 $\pm$ 0.011} \\
+C3P-dar-RN50 & \textcolor[HTML]{262626}{1.635 $\pm$ 0.477} & \underline{\textcolor[HTML]{000000}{0.0498 $\pm$ 0.0730}} & \textcolor[HTML]{1C1C1C}{4.93 $\pm$ 2.01} & \textcolor[HTML]{212121}{0.131 $\pm$ 0.120} & \textcolor[HTML]{040404}{1.79 $\pm$ 1.17} & \underline{\textcolor[HTML]{000000}{0.120 $\pm$ 0.297}} & \textcolor[HTML]{333333}{65.29} & \underline{\textcolor[HTML]{000000}{0.1366 $\pm$ 0.0008}} & \underline{\textcolor[HTML]{000000}{0.3333 $\pm$ 0.0010}} & \textcolor[HTML]{1B1B1B}{239.0} & 378 (GH200) & \textcolor[HTML]{090909}{0.225 $\pm$ 0.012} \\
+\midrule
+% reference
+GT Radar & -- & -- & -- & -- & -- & -- & \textcolor[HTML]{000000}{100.00} & \textcolor[HTML]{000000}{0.3843} & \textcolor[HTML]{000000}{0.4858} & -- & -- & -- \\
+\bottomrule
+\end{tabular}}
+
+\vspace{1cm}
+
+\caption{DA precision, recall and F1 scores of the generated point clouds, matched one-to-one to the real radar points either only on position within 1\,m or jointly within {1\,m}, {8\,dBsm} RCS, and {2.5\,m/s} Doppler of a ground truth detection, as was proposed by \cite{borreda2026radargen}.}
+\label{tab:supp_precision_recall}
+\begin{tabular}{lcccccc}
+\toprule
+ & \multicolumn{3}{c}{Only Position} & \multicolumn{3}{c}{Position, RCS, Doppler} \\
+\cmidrule(lr){2-4} \cmidrule(lr){5-7}
+Model & Prec. $\uparrow$ & Recall $\uparrow$ & F1 $\uparrow$ & Prec.${}^\dagger$ $\uparrow$ & Recall${}^\dagger$ $\uparrow$ & F1${}^\dagger$ $\uparrow$ \\
+\midrule
+% RadarGen
+RadarGen \cite{borreda2026radargen} & -- & -- & -- & \textcolor[HTML]{484848}{0.26*} & \textcolor[HTML]{808080}{0.23*} & \textcolor[HTML]{808080}{0.24*} \\
+\quad reproduced & \textcolor[HTML]{808080}{0.299 $\pm$ 0.013} & \underline{\textcolor[HTML]{000000}{0.455 $\pm$ 0.014}} & \textcolor[HTML]{808080}{0.355 $\pm$ 0.013} & \textcolor[HTML]{808080}{0.203 $\pm$ 0.013} & \underline{\textcolor[HTML]{000000}{0.305 $\pm$ 0.016}} & \textcolor[HTML]{808080}{0.240 $\pm$ 0.014} \\
+\quad C3P-dar loss & \textcolor[HTML]{0D0D0D}{0.389 $\pm$ 0.015} & \textcolor[HTML]{808080}{0.343 $\pm$ 0.015} & \textcolor[HTML]{656565}{0.359 $\pm$ 0.015} & \textcolor[HTML]{212121}{0.300 $\pm$ 0.019} & \textcolor[HTML]{808080}{0.261 $\pm$ 0.018} & \textcolor[HTML]{414141}{0.276 $\pm$ 0.018} \\
+\midrule
+% C3P-dar
+C3P-dar-Dv3 & \textcolor[HTML]{262626}{0.369 $\pm$ 0.013} & \textcolor[HTML]{676767}{0.365 $\pm$ 0.013} & \textcolor[HTML]{4A4A4A}{0.363 $\pm$ 0.013} & \textcolor[HTML]{1B1B1B}{0.306 $\pm$ 0.014} & \textcolor[HTML]{0C0C0C}{0.301 $\pm$ 0.014} & \textcolor[HTML]{131313}{0.302 $\pm$ 0.014} \\
+C3P-dar-RN50 & \underline{\textcolor[HTML]{000000}{0.399 $\pm$ 0.014}} & \textcolor[HTML]{6B6B6B}{0.361 $\pm$ 0.015} & \underline{\textcolor[HTML]{000000}{0.374 $\pm$ 0.014}} & \underline{\textcolor[HTML]{000000}{0.334 $\pm$ 0.015}} & \textcolor[HTML]{090909}{0.302 $\pm$ 0.016} & \underline{\textcolor[HTML]{000000}{0.313 $\pm$ 0.016}} \\
+\bottomrule
+\end{tabular}
+
+\vspace{1cm}
+
+\caption{Count-fidelity evaluation: mean $\pm$ s.d. over all validation keyframes and draws. Mean counts are ranked by their absolute deviation from the ground truth mean count of $1123.8 \pm 316.9$.
+Shading progresses from worst (light gray) to best (black and underlined).}
+\label{tab:supp_count_fidelity}
+\begin{tabular}{lcccc}
+\toprule
+ & \multicolumn{2}{c}{Predicted count} & \multicolumn{2}{c}{Count error} \\
+\cmidrule(lr){2-3} \cmidrule(lr){4-5}
+Model & mean $\widetilde{N}$ & mean $\widehat{N}$ & $\widetilde{N}$-MAE $\downarrow$ & $\widehat{N}$-MAE $\downarrow$ \\
+\midrule
+% RadarGen
+RadarGen \cite{borreda2026radargen} & -- & -- & -- & -- \\
+\quad reproduced & \textcolor[HTML]{808080}{1747.6 $\pm$ 470.5} & -- & \textcolor[HTML]{808080}{633.8 $\pm$ 410.1} & -- \\
+\quad C3P-dar loss & \textcolor[HTML]{181818}{995.3 $\pm$ 294.3} & \textcolor[HTML]{808080}{994.8 $\pm$ 293.1} & \textcolor[HTML]{0D0D0D}{198.1 $\pm$ 184.5} & \textcolor[HTML]{808080}{196.6 $\pm$ 183.9} \\
+\midrule
+% C3P-dar
+C3P-dar-Dv3 & \underline{\textcolor[HTML]{000000}{1108.9 $\pm$ 300.4}} & \underline{\textcolor[HTML]{000000}{1109.0 $\pm$ 298.4}} & \underline{\textcolor[HTML]{000000}{148.9 $\pm$ 155.1}} & \underline{\textcolor[HTML]{000000}{146.0 $\pm$ 154.6}} \\
+C3P-dar-RN50 & \textcolor[HTML]{121212}{1023.5 $\pm$ 314.5} & \textcolor[HTML]{5F5F5F}{1023.8 $\pm$ 313.8} & \textcolor[HTML]{070707}{174.8 $\pm$ 177.8} & \textcolor[HTML]{434343}{172.4 $\pm$ 177.1} \\
+\bottomrule
+\end{tabular}
+\end{sidewaystable*}
+
+%%%%%%%%%%%%%%%%%%%  Original Radargen metrics  %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\begin{sidewaystable*}[t]
+\centering
+\caption{Entire-area metrics of \cite{borreda2026radargen} (Tab.~1, top) for all models: mean $\pm$ s.d. over all validation keyframes and draws.
+* means reported in \cite{borreda2026radargen}.}
+\label{tab:radargen_entire}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{lccccccccc}
+\toprule
+ & \multicolumn{9}{c}{Entire Area} \\
+\cmidrule(lr){2-10}
+Model & CD Loc. $\downarrow$ & CD Full $\downarrow$ & IoU@1m $\uparrow$ & DA Recall $\uparrow$ & DA Prec. $\uparrow$ & DA F1 $\uparrow$ & MMD Loc. $\downarrow$ & MMD RCS $\downarrow$ & MMD Doppler $\downarrow$ \\
+\midrule
+% published
+Baseline (RGB2Point) \cite{borreda2026radargen} & \textcolor[HTML]{808080}{1.84 $\pm$ 0.48*} & \textcolor[HTML]{202020}{0.038 $\pm$ 0.009*} & \textcolor[HTML]{808080}{0.23 $\pm$ 0.10*} & \textcolor[HTML]{808080}{0.15 $\pm$ 0.10*} & \textcolor[HTML]{808080}{0.14 $\pm$ 0.10*} & \textcolor[HTML]{808080}{0.14 $\pm$ 0.09*} & \textcolor[HTML]{808080}{0.368 $\pm$ 0.151*} & \textcolor[HTML]{808080}{0.36 $\pm$ 0.25*} & \textcolor[HTML]{808080}{0.65 $\pm$ 0.64*} \\
+RadarGen \cite{borreda2026radargen} & \textcolor[HTML]{646464}{1.68 $\pm$ 0.39*} & \textcolor[HTML]{606060}{0.040 $\pm$ 0.008*} & \textcolor[HTML]{808080}{0.31 $\pm$ 0.11*} & \textcolor[HTML]{808080}{0.23 $\pm$ 0.12*} & \textcolor[HTML]{454545}{0.26 $\pm$ 0.12*} & \textcolor[HTML]{808080}{0.24 $\pm$ 0.12*} & \textcolor[HTML]{606060}{0.056 $\pm$ 0.062*} & \textcolor[HTML]{000000}{0.09 $\pm$ 0.15*} & \textcolor[HTML]{808080}{0.31 $\pm$ 0.74*} \\
+\midrule
+% RadarGen
+RadarGen (reproduced) & \textcolor[HTML]{555555}{1.67 $\pm$ 0.38} & \textcolor[HTML]{404040}{0.039 $\pm$ 0.008} & \textcolor[HTML]{808080}{0.32 $\pm$ 0.11} & \underline{\textcolor[HTML]{000000}{0.30 $\pm$ 0.14}} & \textcolor[HTML]{808080}{0.20 $\pm$ 0.11} & \textcolor[HTML]{808080}{0.24 $\pm$ 0.12} & \textcolor[HTML]{808080}{0.058 $\pm$ 0.058} & \underline{\textcolor[HTML]{000000}{0.09 $\pm$ 0.16}} & \textcolor[HTML]{808080}{0.31 $\pm$ 0.70} \\
+C3P-dar loss & \textcolor[HTML]{808080}{1.70 $\pm$ 0.49} & \textcolor[HTML]{202020}{0.038 $\pm$ 0.010} & \textcolor[HTML]{808080}{0.32 $\pm$ 0.12} & \textcolor[HTML]{808080}{0.26 $\pm$ 0.14} & \textcolor[HTML]{1E1E1E}{0.30 $\pm$ 0.15} & \textcolor[HTML]{373737}{0.28 $\pm$ 0.14} & \textcolor[HTML]{505050}{0.055 $\pm$ 0.067} & \textcolor[HTML]{2D2D2D}{0.15 $\pm$ 0.17} & \textcolor[HTML]{4A4A4A}{0.23 $\pm$ 0.49} \\
+\midrule
+% C3P-dar
+C3P-dar-Dv3 & \underline{\textcolor[HTML]{000000}{1.61 $\pm$ 0.39}} & \textcolor[HTML]{808080}{0.041 $\pm$ 0.010} & \textcolor[HTML]{808080}{0.32 $\pm$ 0.11} & \underline{\textcolor[HTML]{000000}{0.30 $\pm$ 0.11}} & \textcolor[HTML]{141414}{0.31 $\pm$ 0.11} & \textcolor[HTML]{121212}{0.30 $\pm$ 0.11} & \underline{\textcolor[HTML]{000000}{0.050 $\pm$ 0.056}} & \textcolor[HTML]{808080}{0.26 $\pm$ 0.15} & \textcolor[HTML]{070707}{0.13 $\pm$ 0.30} \\
+C3P-dar-RN50 & \textcolor[HTML]{1C1C1C}{1.63 $\pm$ 0.48} & \underline{\textcolor[HTML]{000000}{0.037 $\pm$ 0.009}} & \underline{\textcolor[HTML]{000000}{0.33 $\pm$ 0.12}} & \underline{\textcolor[HTML]{000000}{0.30 $\pm$ 0.13}} & \underline{\textcolor[HTML]{000000}{0.33 $\pm$ 0.13}} & \underline{\textcolor[HTML]{000000}{0.31 $\pm$ 0.12}} & \underline{\textcolor[HTML]{000000}{0.050 $\pm$ 0.073}} & \textcolor[HTML]{1E1E1E}{0.13 $\pm$ 0.12} & \underline{\textcolor[HTML]{000000}{0.12 $\pm$ 0.30}} \\
+\bottomrule
+\end{tabular}}
+
+\vspace{1cm}
+
+\caption{Foreground metrics of \cite{borreda2026radargen} (Tab.~1, bottom) for all models, over the points in annotated boxes:
+mean $\pm$ s.d. over all boxes and draws (hit rate: over draws). The class MMDs compare the box-local points of all boxes of a class.
+* means reported in \cite{borreda2026radargen}.}
+\label{tab:radargen_foreground}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{lccccccccccccc}
+\toprule
+ & \multicolumn{4}{c}{Foreground} & \multicolumn{3}{c}{MMD Car} & \multicolumn{3}{c}{MMD Truck} & \multicolumn{3}{c}{MMD Trailer} \\
+\cmidrule(lr){2-5} \cmidrule(lr){6-8} \cmidrule(lr){9-11} \cmidrule(lr){12-14}
+Model & CD Loc. $\downarrow$ & CD Full $\downarrow$ & Density Sim. $\uparrow$ & Hit Rate $\uparrow$ & Loc. $\downarrow$ & RCS $\downarrow$ & Doppler $\downarrow$ & Loc. $\downarrow$ & RCS $\downarrow$ & Doppler $\downarrow$ & Loc. $\downarrow$ & RCS $\downarrow$ & Doppler $\downarrow$ \\
+\midrule
+% published
+Baseline (RGB2Point) \cite{borreda2026radargen} & \textcolor[HTML]{808080}{1.32 $\pm$ 0.79*} & \textcolor[HTML]{808080}{0.075 $\pm$ 0.049*} & \textcolor[HTML]{808080}{0.35 $\pm$ 0.43*} & \textcolor[HTML]{808080}{0.37*} & \textcolor[HTML]{252525}{0.035*} & \textcolor[HTML]{808080}{0.753*} & \textcolor[HTML]{808080}{0.549*} & \textcolor[HTML]{808080}{0.167*} & \textcolor[HTML]{626262}{0.202*} & \textcolor[HTML]{808080}{0.485*} & \textcolor[HTML]{808080}{0.0459*} & \textcolor[HTML]{101010}{0.064*} & \textcolor[HTML]{808080}{0.607*} \\
+RadarGen \cite{borreda2026radargen} & \textcolor[HTML]{494949}{0.95 $\pm$ 0.65*} & \textcolor[HTML]{808080}{0.069 $\pm$ 0.049*} & \textcolor[HTML]{000000}{0.51 $\pm$ 0.41*} & \textcolor[HTML]{1A1A1A}{0.66*} & \textcolor[HTML]{2E2E2E}{0.037*} & \textcolor[HTML]{060606}{0.006*} & \textcolor[HTML]{0E0E0E}{0.014*} & \textcolor[HTML]{6B6B6B}{0.024*} & \textcolor[HTML]{030303}{0.031*} & \textcolor[HTML]{797979}{0.060*} & \textcolor[HTML]{5B5B5B}{0.0069*} & \textcolor[HTML]{000000}{0.022*} & \textcolor[HTML]{444444}{0.046*} \\
+\midrule
+% RadarGen
+RadarGen (reproduced) & \underline{\textcolor[HTML]{000000}{0.91 $\pm$ 0.63}} & \textcolor[HTML]{808080}{0.068 $\pm$ 0.050} & \underline{\textcolor[HTML]{000000}{0.50 $\pm$ 0.40}} & \underline{\textcolor[HTML]{000000}{0.67}} & \textcolor[HTML]{373737}{0.039} & \underline{\textcolor[HTML]{000000}{0.001}} & \textcolor[HTML]{121212}{0.015} & \textcolor[HTML]{808080}{0.027} & \underline{\textcolor[HTML]{000000}{0.025}} & \textcolor[HTML]{3A3A3A}{0.034} & \textcolor[HTML]{6C6C6C}{0.0079} & \underline{\textcolor[HTML]{000000}{0.025}} & \textcolor[HTML]{585858}{0.058} \\
+C3P-dar loss & \textcolor[HTML]{373737}{0.94 $\pm$ 0.64} & \textcolor[HTML]{1A1A1A}{0.060 $\pm$ 0.045} & \textcolor[HTML]{808080}{0.48 $\pm$ 0.41} & \textcolor[HTML]{808080}{0.62} & \underline{\textcolor[HTML]{000000}{0.027}} & \textcolor[HTML]{303030}{0.040} & \underline{\textcolor[HTML]{000000}{0.011}} & \textcolor[HTML]{151515}{0.012} & \textcolor[HTML]{4C4C4C}{0.163} & \underline{\textcolor[HTML]{000000}{0.010}} & \underline{\textcolor[HTML]{000000}{0.0015}} & \textcolor[HTML]{292929}{0.124} & \underline{\textcolor[HTML]{000000}{0.005}} \\
+\midrule
+% C3P-dar
+C3P-dar-Dv3 & \textcolor[HTML]{808080}{0.98 $\pm$ 0.63} & \textcolor[HTML]{404040}{0.063 $\pm$ 0.040} & \textcolor[HTML]{808080}{0.48 $\pm$ 0.40} & \textcolor[HTML]{1A1A1A}{0.66} & \textcolor[HTML]{808080}{0.055} & \textcolor[HTML]{808080}{0.106} & \textcolor[HTML]{808080}{0.039} & \textcolor[HTML]{404040}{0.018} & \textcolor[HTML]{808080}{0.256} & \textcolor[HTML]{808080}{0.063} & \textcolor[HTML]{808080}{0.0091} & \textcolor[HTML]{808080}{0.337} & \textcolor[HTML]{808080}{0.082} \\
+C3P-dar-RN50 & \textcolor[HTML]{252525}{0.93 $\pm$ 0.62} & \underline{\textcolor[HTML]{000000}{0.058 $\pm$ 0.044}} & \textcolor[HTML]{404040}{0.49 $\pm$ 0.41} & \textcolor[HTML]{333333}{0.65} & \textcolor[HTML]{050505}{0.028} & \textcolor[HTML]{3C3C3C}{0.050} & \textcolor[HTML]{404040}{0.025} & \underline{\textcolor[HTML]{000000}{0.009}} & \textcolor[HTML]{3C3C3C}{0.133} & \textcolor[HTML]{1D1D1D}{0.022} & \textcolor[HTML]{333333}{0.0045} & \textcolor[HTML]{313131}{0.144} & \textcolor[HTML]{030303}{0.007} \\
+\bottomrule
+\end{tabular}}
+
+\vspace{1cm}
+
+\caption{VoxelNeXt detection on real and generated radar (car, truck, trailer; 50\,m range), as in \cite{borreda2026radargen} (Suppl.~Tab.~1).
+Generated rows: mean $\pm$ s.d. over three draws. * means reported in \cite{borreda2026radargen}.}
+\label{tab:radargen_detection}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{lcccccccccc}
+\toprule
+ & \multicolumn{7}{c}{VoxelNeXt} & \multicolumn{3}{c}{AP per class} \\
+\cmidrule(lr){2-8} \cmidrule(lr){9-11}
+Model & mAP $\uparrow$ & mATE $\downarrow$ & mASE $\downarrow$ & mAOE $\downarrow$ & mAVE $\downarrow$ & mAAE $\downarrow$ & NDS $\uparrow$ & Car $\uparrow$ & Truck $\uparrow$ & Trailer $\uparrow$ \\
+\midrule
+% published
+GT Radar \cite{borreda2026radargen} & \textcolor[HTML]{000000}{0.38*} & \textcolor[HTML]{000000}{0.54*} & \textcolor[HTML]{000000}{0.18*} & \textcolor[HTML]{000000}{0.11*} & \textcolor[HTML]{000000}{1.88*} & \textcolor[HTML]{808080}{0.24*} & \textcolor[HTML]{000000}{0.48*} & -- & -- & -- \\
+Baseline (RGB2Point) \cite{borreda2026radargen} & \textcolor[HTML]{808080}{0.00*} & \textcolor[HTML]{7F7F7F}{1.00*} & \textcolor[HTML]{808080}{1.00*} & \textcolor[HTML]{808080}{1.00*} & \textcolor[HTML]{000000}{1.00*} & \textcolor[HTML]{808080}{1.00*} & \textcolor[HTML]{808080}{0.00*} & -- & -- & -- \\
+RadarGen \cite{borreda2026radargen} & \textcolor[HTML]{3B3B3B}{0.11*} & \textcolor[HTML]{353535}{0.91*} & \textcolor[HTML]{161616}{0.20*} & \textcolor[HTML]{272727}{0.21*} & \textcolor[HTML]{383838}{4.04*} & \textcolor[HTML]{808080}{0.19*} & \textcolor[HTML]{464646}{0.30*} & -- & -- & -- \\
+\midrule
+% reference
+GT Radar (reproduced) & \textcolor[HTML]{000000}{0.384} & \textcolor[HTML]{000000}{0.530} & \textcolor[HTML]{000000}{0.179} & \textcolor[HTML]{000000}{0.115} & \textcolor[HTML]{000000}{1.91} & \textcolor[HTML]{808080}{0.238} & \textcolor[HTML]{000000}{0.486} & \textcolor[HTML]{000000}{0.374} & \textcolor[HTML]{000000}{0.344} & \textcolor[HTML]{000000}{0.434} \\
+\midrule
+% RadarGen
+RadarGen (reproduced) & \textcolor[HTML]{6A6A6A}{0.088 $\pm$ 0.002} & \textcolor[HTML]{4A4A4A}{0.936 $\pm$ 0.000} & \textcolor[HTML]{383838}{0.206 $\pm$ 0.003} & \textcolor[HTML]{7F7F7F}{0.290 $\pm$ 0.012} & \textcolor[HTML]{808080}{5.02 $\pm$ 0.15} & \textcolor[HTML]{808080}{0.176 $\pm$ 0.006} & \textcolor[HTML]{6B6B6B}{0.283 $\pm$ 0.002} & \textcolor[HTML]{686868}{0.068 $\pm$ 0.001} & \textcolor[HTML]{232323}{0.040 $\pm$ 0.000} & \textcolor[HTML]{808080}{0.155 $\pm$ 0.005} \\
+C3P-dar loss & \textcolor[HTML]{090909}{0.133 $\pm$ 0.002} & \underline{\textcolor[HTML]{000000}{0.846 $\pm$ 0.009}} & \underline{\textcolor[HTML]{000000}{0.196 $\pm$ 0.001}} & \textcolor[HTML]{090909}{0.182 $\pm$ 0.007} & \textcolor[HTML]{191919}{3.62 $\pm$ 0.04} & \textcolor[HTML]{050505}{0.126 $\pm$ 0.007} & \textcolor[HTML]{040404}{0.331 $\pm$ 0.001} & \textcolor[HTML]{1A1A1A}{0.110 $\pm$ 0.002} & \textcolor[HTML]{1A1A1A}{0.043 $\pm$ 0.001} & \underline{\textcolor[HTML]{000000}{0.245 $\pm$ 0.003}} \\
+\midrule
+% C3P-dar
+C3P-dar-Dv3 & \textcolor[HTML]{808080}{0.078 $\pm$ 0.002} & \textcolor[HTML]{808080}{1.001 $\pm$ 0.011} & \textcolor[HTML]{808080}{0.219 $\pm$ 0.001} & \textcolor[HTML]{808080}{0.291 $\pm$ 0.022} & \textcolor[HTML]{7F7F7F}{5.00 $\pm$ 0.26} & \textcolor[HTML]{393939}{0.147 $\pm$ 0.004} & \textcolor[HTML]{808080}{0.273 $\pm$ 0.004} & \textcolor[HTML]{808080}{0.055 $\pm$ 0.000} & \textcolor[HTML]{808080}{0.011 $\pm$ 0.001} & \textcolor[HTML]{6C6C6C}{0.169 $\pm$ 0.006} \\
+C3P-dar-RN50 & \underline{\textcolor[HTML]{000000}{0.137 $\pm$ 0.001}} & \textcolor[HTML]{040404}{0.851 $\pm$ 0.003} & \textcolor[HTML]{1C1C1C}{0.201 $\pm$ 0.001} & \underline{\textcolor[HTML]{000000}{0.174 $\pm$ 0.007}} & \underline{\textcolor[HTML]{000000}{3.28 $\pm$ 0.11}} & \underline{\textcolor[HTML]{000000}{0.124 $\pm$ 0.003}} & \underline{\textcolor[HTML]{000000}{0.333 $\pm$ 0.001}} & \underline{\textcolor[HTML]{000000}{0.124 $\pm$ 0.001}} & \underline{\textcolor[HTML]{000000}{0.051 $\pm$ 0.003}} & \textcolor[HTML]{0E0E0E}{0.235 $\pm$ 0.004} \\
+\bottomrule
+\end{tabular}}
+\end{sidewaystable*}
+
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\clearpage
+\begin{figure*}[p]
+    \centering
+    \includegraphics[width=\textwidth,height=0.9\textheight,keepaspectratio]{images_supplement/qualitative_comparison_ea2c3f00182a46389c971b9f3ca50c93_frame000010_C3P-dar-Dv3.png}
+    \caption{Qualitative comparison of C3P-dar-Dv3 and RadarGen.
+    Columns show spatial locations, RCS, and radial velocity from left to right.
+    The top row shows ground-truth radar, while the remaining rows show the predicted fields and sampled points for C3P-dar-Dv3 and RadarGen.
+    The pink rectangle marks the ego vehicle.
+    Both models reproduce the main structures visible in the ground-truth point cloud.
+    Cars appear as red box-shaped structures in the C3P-dar-Dv3 intensity heatmap.}
+    \label{fig:dv3-qualitative-1}
+\end{figure*}
+\clearpage
+
+\begin{figure*}[p]
+    \centering
+    \includegraphics[width=\textwidth,height=0.9\textheight,keepaspectratio]{images_supplement/qualitative_comparison_3de3b297bfa147eaa035246b1b83a713_frame000180_C3P-dar-Dv3.png}
+    \caption{Qualitative comparison of C3P-dar-Dv3 and RadarGen on an urban scene.
+    Columns show spatial locations, RCS, and radial velocity from left to right.
+    The top row shows ground-truth radar, while the remaining rows show the predicted fields and sampled points for C3P-dar-Dv3 and RadarGen.
+    The pink rectangle marks the ego vehicle.
+    The ground-truth point cloud contains 876 points.
+    C3P-dar-Dv3 undersamples with 521 points, while RadarGen oversamples with 1,980 points.
+    RadarGen produces more clearly defined edges and corners.}
+    \label{fig:dv3-qualitative-3}
+\end{figure*}
+\clearpage
+
+\begin{figure*}[p]
+    \centering
+    \includegraphics[width=\textwidth,height=0.9\textheight,keepaspectratio]{images_supplement/qualitative_comparison_9e5a96c190184abd9516e8246e5b99a0_frame000010_C3P-dar-Dv3.png}
+    \caption{Qualitative comparison on a complex urban scene with irregular road geometry.
+    Columns show spatial locations, RCS, and radial velocity from left to right.
+    The top row shows ground-truth radar, while the remaining rows show the predicted fields and sampled points for C3P-dar-Dv3 and RadarGen.
+    The pink rectangle marks the ego vehicle.
+    Both models reproduce the main structures even in this complex scene.
+    }
+    \label{fig:dv3-qualitative-4}
+\end{figure*}
+\clearpage
+
+\begin{figure*}[p]
+    \centering
+    \includegraphics[width=0.95\textwidth,height=0.85\textheight,keepaspectratio]{images_supplement/voxelnext_supplement_three_rows_good.png}
+    \caption{VoxelNeXt detections in regular street scenes, with a different scene in each row.
+    Columns show real radar, C3P-dar-RN50, and RadarGen from left to right.
+    Orange solid boxes indicate ground-truth annotations, and green dashed boxes indicate predicted detections.
+    Points are colored by RCS, and the pink rectangle marks the ego vehicle.
+    Both generators reproduce the dominant spatial structures of the observed point clouds.
+    RadarGen produces slightly more detector outputs in these examples.}
+    \label{fig:voxelnext-qualitative-1}
+\end{figure*}
+\clearpage
+
+\begin{figure*}[p]
+    \centering
+    \includegraphics[width=0.95\textwidth,height=0.85\textheight,keepaspectratio]{images_supplement/voxelnext_supplement_three_rows_bad.png}
+    \caption{VoxelNeXt detections in structurally complex scenes, with a different scene in each row.
+    Columns show real radar, C3P-dar-RN50, and RadarGen from left to right.
+    Orange solid boxes indicate ground-truth annotations, and green dashed boxes indicate predicted detections.
+    Points are colored by RCS, and the pink rectangle marks the ego vehicle.
+    The detector also makes errors on real radar inputs, so errors on generated inputs cannot be attributed to the generators alone.}
+    \label{fig:voxelnext-qualitative-2}
+\end{figure*}
+\clearpage

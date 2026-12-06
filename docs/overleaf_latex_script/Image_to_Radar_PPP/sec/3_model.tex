@@ -1,0 +1,189 @@
+\section{Radar Generation as a Conditional Point Process}
+\label{sec:method}
+%task with input-output structure and kind of data; planar representation of radar measurements in polar BEV
+
+%conditional intensity and cardinality; learning objective via PPP-NLL formulation of the observation model, explanation of the loss formulation, cell-area convention and handling of empty observations
+
+%mark space formulation for RCS and Doppler supervision (loss weighting)
+
+%generation/sampling of point configurations, treatment of multiple events per cell
+
+%discussion of modelling assumptions - conditional independence between disjoint regions (physical?), count variance, discretization
+
+%model implementation and architecture - simplifications compared with radargen; different choices for the architecture
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+Camera-conditioned radar point cloud generation needs to represent both the spatial distribution of radar points in the sense of a generative model but also the number of radar points.
+Guided by both requirements, we present our method \textit{C3P-dar}, formulated as a conditional marked Poisson point process -- here, conditioning takes into account the camera signal, mark spaces are used to model RCS and Doppler attributes and the Poisson statistics specifies an explicit count distribution.
+% We formulate camera-conditioned radar point cloud generation as a spatial Poisson point process with RCS and Doppler marks.
+% Following the point-process perspective of Riedlinger et al.~\cite{riedlinger2026emptyspace}, we derive the training objective and describe how the predicted intensity and mark fields are used to sample radar point clouds.
+%\vspace{-15pt}
+
+\paragraph{Radar Scan Data.}
+Let $C$ denote a camera signal used as conditioning in the following.
+The supervision target is a finite collection $Y=\{(\mathbf{x}_i,\mathbf{m}_i)\}_{i=1}^{N}$,
+%\begin{equation}
+%    Y=\{(\mathbf{x}_i,\mathbf{m}_i)\}_{i=1}^{N},
+%\quad \mathbf{m}_i = (r_i,v_i),
+%\end{equation}
+where $\mathbf{x}_i = (x_i, y_i)$ denotes the Cartesian position in bird's-eye view, and the mark $\mathbf{m}_i$ comprises RCS $r_i$ and signed radial velocity $v_i$.
+The position $\mathbf{x}_i$ is a point in the horizontal plane and does not include elevation.
+The number of detections $N$ varies between scans and may be zero.
+We now formulate a statistical model that can suitably represent the relationship between $C$, $N$ and $Y$. 
+
+\paragraph{Modelling Radar Scans by Conditional Intensity.} \hspace{1pt}\\
+We capture the dependency of $N$ on $C$ by the conditional intensity $\lambda_\theta(\mathbf{x}\,|\, C) \geq 0$ of an inhomogeneous spatial Poisson point process on the plane~\cite{daley1998introduction,moller2013spatial}.
+Here, $\theta$ denotes the learnable parameters of our model.
+As such, the number of events $N \,|\, C \sim \mathrm{Poi}\big(\Lambda_\theta(C)\big)$ follows Poisson statistics with %\vspace{-1pt}
+\begin{equation*}
+    \Lambda_\theta(C) = \!\int\! \lambda_\theta(\mathbf{x} \,|\, C) \,\text{d} \mathbf{x}, \ \,
+    \mathbb{P}_\theta(N {=} k \,|\, C) = \tfrac{\Lambda_\theta(C)^k}{k!} e^{- \Lambda_\theta(C)}
+    %\vspace{-1pt}
+\end{equation*}
+In particular, the model's expected point count is $\widehat{N}_\theta(C) = \mathbb{E}_\theta [N \,|\, C] = \Lambda_\theta(C)$.
+In addition to point count, the intensity model also expresses a conditional spatial distribution of point locations by normalization, i.e.,
+\begin{equation*}
+    \mathbf{x} \mid C \sim p_\theta(\cdot \mid C) = \Lambda_\theta(C)^{-1} \cdot \lambda_\theta(\cdot \mid C).
+\end{equation*}
+The attribute supervision naturally integrates into a Poisson intensity model by  $p\big((\mathbf{x}, \mathbf{m}) \,|\, C\big) = p_\theta(\mathbf{x} | C) \cdot p_\theta(\mathbf{m} | \mathbf{x}, C)$ for which we explicitly model Laplace distributions (leading to $L^1$ regression on $\mathbf{m}$).
+
+Our model predicts three dense spatial fields from $C$: An intensity field from which we determine $\widehat{N}_\theta$ and sample a configuration $\{\mathbf{x}_1, \ldots, \mathbf{x}_{\widehat{N}_\theta}\}$ and two mark fields for $r$ and $v$ which we evaluate at the sampled configuration to obtain predictions.
+The model output thus parametrizes a marked inhomogeneous PPP conditioned on $C$ capable of expressing radar signals.
+% Each sampled detection receives the RCS and radial velocity predicted by the mark fields at its location.
+
+% Let $\lambda_\theta(\mathbf{x}\mid C)\geq 0$ denote the conditional intensity, where $\theta$ denotes the learnable parameters of the neural network.
+% For any region $A\subseteq\Omega$, the number of detections $N(A)$ follows a Poisson distribution:
+% \begin{equation}
+% \begin{aligned}
+% N(A)\mid C &\sim \operatorname{Poisson}(\Lambda_\theta(A\mid C)),\\
+% \Lambda_\theta(A\mid C)&=\int_A\lambda_\theta(\mathbf{x}\mid C)\,\mathrm{d}\mathbf{x}.
+% \end{aligned}
+% \label{eq:regional_count}
+% \end{equation}
+% Counts in disjoint regions are independent conditional on $C$.
+% Here, $\Lambda_\theta(A\mid C)$ is the expected number of detections in $A$.
+% For the entire domain, $\Lambda_\theta=\Lambda_\theta(\Omega\mid C)$ gives the expected total count.
+% For $\Lambda_\theta>0$, conditional on the total count $N$ and the input $C$, detection locations are independent draws from the probability density
+% \begin{equation}
+% p_\theta(\mathbf{x}\mid C)
+% =\frac{\lambda_\theta(\mathbf{x}\mid C)}{\Lambda_\theta}.
+% \label{eq:normalized_location}
+% \end{equation}
+% The intensity thus determines both the expected count and the spatial distribution of detections.
+
+To represent the intensity numerically, we discretize the spatial BEV domain $\Omega$ on a grid of height $H$ and width $W$, comprising $H\times W$ equal-area cells $\Omega_z$ for $z\in\{1,...,H\}\times\{1,...,W\}$.
+Throughout, $\mathrm{d}\mathbf{x}$ denotes  the normalized area measure, i.e.\ $|\Omega|=1$, such that each cell has area $\frac{1}{HW}$.
+For each cell $\Omega_z$, the network computes the piecewise-constant log-intensity $s_{\theta}(z\mid C) = \log \lambda_\theta(x \mid C)$ for all $x \in \Omega_z$.
+The resulting intensity and expected point count are%\vspace{-1pt}
+\begin{equation}
+\lambda_{\theta}(x) = e^{s_\theta(\lfloor x \rfloor)},
+\quad \Lambda_\theta = \int_\Omega \lambda_\theta(x) \,\text{d}x = \sum_z \frac{e^{s_\theta(z)}}{HW},
+\label{eq:cell_mass}%\vspace{-1pt}
+\end{equation}
+where $\lfloor x\rfloor = z$ $\Leftrightarrow$ $x\in\Omega_z$ and we omitted $C$ for brevity.
+% We treat the intensity as constant within each cell, yielding an expected total count of $\Lambda_\theta=\sum_c\mu_c$.
+% The factor $1/K$ accounts for cell area; it does not normalize the predicted counts to sum to one.
+
+\paragraph{Poisson Point-Process Likelihood.}
+We learn the conditional intensity from the ground truth detection locations $\{\mathbf{x}_1, \ldots, \mathbf{x}_N\}$ using the closed form~\cite{moller2013spatial} negative log-likelihood. %of the PPP.
+Omitting terms independent of $\theta$, we obtain
+\begin{equation}
+    \ell_{\mathrm{PPP}}(\{\mathbf{x}_i\}_{i=1}^N \,|\, C) =\Lambda_\theta(C)-\sum_{i=1}^{N}\log\lambda_\theta(\mathbf{x}_i\mid C).
+\label{eq:continuous_ppp_nll}
+\end{equation}
+The first term integrates the intensity over the entire domain and penalizes excessive predicted counts.
+The second term encourages intensity at the observed detection locations.
+For an empty point cloud, the observation term vanishes and the loss reduces to $\Lambda_\theta (C)$.
+Together, these terms control both the expected number of detections as well as their distribution, as can be seen after rewriting \eqref{eq:continuous_ppp_nll} in terms of the spatial model distribution $\lambda_\theta(\mathbf{x}\mid C) = \Lambda_\theta(C)\cdot p_\theta(\mathbf{x}\mid C)$, \vspace{-5pt}
+% encourage high intensity at observed locations while penalizing excessive integrated intensity, which equals the expected number of detections.
+% To clarify how the likelihood supervises both the number and locations of detections, we rewrite it in terms of the expected total count $\Lambda_\theta$ and the normalized spatial density $p_\theta$.
+% Substituting $\lambda_\theta(\mathbf{x}\mid C)=\Lambda_\theta p_\theta(\mathbf{x}\mid C)$ into Eq.~\eqref{eq:continuous_ppp_nll} gives
+\begin{equation}
+\ell_{\mathrm{PPP}}
+=\underbrace{\log \left( \mathrm{e}^{\Lambda_\theta} \Lambda_\theta^{-N} \right)}_{\text{Poisson count NLL}}
+%=\underbrace{\Lambda_\theta - N \log \Lambda_\theta}_{\text{Poisson count NLL}}
+-\underbrace{\sum_{i=1}^{N}\log p_\theta(\mathbf{x}_i\mid C)}_{\text{spatial NLL given $N$}}.
+\label{eq:count_spatial_decomposition}
+\end{equation}
+The first term is the negative log-likelihood of $N$ under a Poisson distribution with the $\log (N!)$ omitted.
+The second term is the negative log-likelihood of the detection locations conditional on that count.
+The PPP likelihood therefore jointly supervises the expected count and the spatial distribution through a single intensity field $\lambda_\theta$.
+
+% moved from the start of section 4 to here to spread out figures more
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=\textwidth]{images/C3P-dar.png}
+    \caption{
+        Unified overview of the models trained for image-to-radar generation with the C3P-dar objective.
+        Multi-view camera images are preprocessed using UniDepthV2~\cite{piccinelli2025unidepthv2}, Mask2Former~\cite{cheng2022masked}, and UniFlowMatch~\cite{zhang2025ufm} to generate aligned BEV appearance, semantic, and radial-velocity conditioning maps.
+        These maps are processed by a one-shot predictor using the RadarGen architecture adapted with the C3P-dar loss, a DINOv3-based model with a compact Transformer Neck (C3P-dar-Dv3), or a ResNet-50-based model with Transformer Neck (C3P-dar-RN50).
+        They are trained with a Poisson point process likelihood and $\ell_1$ mark losses and deterministically predict log-intensity and the two marking fields for RCS and Doppler.
+        At inference, we sample locations from the predicted intensity and assign RCS and Doppler attributes from the corresponding marking fields.
+        Stochasticity enters only through this sampling step.
+    }
+    \label{fig:sana_architecture}
+\end{figure*}
+
+
+\paragraph{Discrete Implementation and Training Objective.}\hspace{1pt}\\
+For a prediction grid of log intensities $s_\theta \in \mathbb{R}^{H\times W}$, let $z_i$ denote the cell $\Omega_{z_i}$ containing $\mathbf{x}_i$.
+With our definitions in eq.~\eqref{eq:cell_mass} the discretized NLL is
+\begin{equation}
+\ell_{\mathrm{grid}}(\{x_i\}\,|\, C)
+=\frac{1}{HW}\sum_{z} e^{s_\theta(z\,|\, C)} -\sum_{i=1}^{N} s_\theta(z_i\,|\, C).
+\label{eq:ppp_nll}
+\end{equation}
+This is the negative log-likelihood of the independent Poisson observations, up to constants.
+% Since $\mu_c=\lambda_{\theta,c}|\Omega|/K$, it differs from Eq.~\eqref{eq:continuous_ppp_nll} only by a parameter-independent cell-area term.
+Each observed detection contributes separately to the sum, including multiple detections within the same cell.
+To supervise the marks, we evaluate the fields $r$ and $v$ at the observations $x_i$.
+The network computes two raw fields $a_\theta$ and $b_\theta$, which we map to RCS $\widehat{r}_\theta(z) = a_\theta(z)^3$ and radial velocity units $\widehat{v}_\theta(z) = b_\theta(z)^3$ using cubic transformation.
+% \begin{equation}
+% \widehat r_c=a_c^3,
+% \qquad
+% \widehat v_c=b_c^3.
+% \end{equation}
+We supervise these predictions with $L^1$ regression losses
+\begin{equation}
+\ell_r = \sum_{i=1}^{N}|\widehat r_\theta (z_i) - r_i|, \quad 
+\ell_v = \sum_{i=1}^{N}|\widehat v_\theta (z_i) - v_i|,
+\label{eq:mark_losses}
+\end{equation}
+corresponding to the negative log-likelihood of the Laplacian distribution, $p_\theta(r \,|\, \mathbf{x}, C) = \frac{1}{2}e^{-\left|r - \hat r_\theta(\lfloor \mathbf{x} \rfloor \,|\, C)\right|}$ (respectively for $v$), as remarked in \cite{riedlinger2026emptyspace}.
+
+% Each detection contributes its own mark errors, including detections sharing a cell.
+The loss receives each point cloud $Y$ directly as a variable-length collection of detection coordinates and marks.
+Each coordinate selects the grid cell at which the observation and mark terms are evaluated.
+% No fixed-size target maps or interpolation of marks are required.
+%The $L^1$-losses for $r$ and $v$ are consistent with a fixed-scale Laplace distribution chosen for $p_\theta(\mathbf{m}\mid \mathbf{x}, C)$ with $\widehat r_\theta$ and $\widehat v_\theta$ as location parameters, as remarked in \cite{riedlinger2026emptyspace}.
+
+For each training example, we combine the spatial loss \eqref{eq:ppp_nll} and mark losses \eqref{eq:mark_losses}
+\begin{equation}
+\mathcal{L}
+=\tfrac{1}{\max(N,1)} \left(\ell_{\mathrm{grid}} + \ell_r + \ell_v\right)
+,
+\label{eq:full_objective}
+\end{equation}
+% where $\alpha$, $\beta$, and $\gamma$ weight the spatial, RCS, and radial-velocity terms.
+where we normalize by the number of ground truth points for numerical stability.
+% The training loss is the average of $\mathcal{L}$ over the examples in a minibatch.
+% Our configuration uses $\alpha=\beta=\gamma=1$.
+% Dividing by $\max(N,1)$ reduces the relative contribution of point clouds containing many detections.
+% This produces a count-normalized, likelihood-based objective rather than the unweighted dataset negative log-likelihood.
+For an empty point cloud, the mark losses do not contribute and $\mathcal{L}=\Lambda_\theta$.
+
+\paragraph{Sampling Radar Point Clouds.}
+A single forward pass of $C$ computes the intensity $\lambda_\theta$ and mark fields $\widehat{r}_\theta, \widehat{v}_\theta$.
+By the independent scattering property, we may sample the number of detections in each $\frac{1}{HW}$-sized cell independently, i.e., $\widetilde n_\theta(z) \sim \operatorname{Poi}\big(\frac{\lambda_\theta(z)}{HW}\big)$ such that overall, 
+$$\widetilde N_\theta = \sum_z \widetilde n_\theta(z) \sim \operatorname{Poi}(\Lambda_\theta).$$
+% \begin{equation}
+% \widetilde n_z\sim\operatorname{Poisson}(\mu_c),
+% \qquad
+% \widetilde N=\sum_c\widetilde n_c
+% \sim\operatorname{Poisson}(\Lambda_\theta).
+% \end{equation}
+
+%The final $\tilde n_\theta(z)$ detections in $\Omega_z$ get uniform at random positions $\mathcal{U}(\Omega_z)$ and the predicted marks $(\widehat r_\theta(z),\widehat v_\theta(z))$.
+Each sampled detection is placed at its cell center and assigned the predicted marks $(\widehat r_\theta(z),\widehat v_\theta(z))$.
+% TODO: What? No we do Poisson thinning. After we have \tilde n_theta for each cell we sample different points within each cell according to this. They only get all assigned the same marks (if we do not have the bilinear interpolation in here)
+A cell may contain multiple sampled detections, all with identical coordinates and marks.

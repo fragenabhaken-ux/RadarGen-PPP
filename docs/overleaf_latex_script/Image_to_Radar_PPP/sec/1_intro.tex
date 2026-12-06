@@ -1,0 +1,54 @@
+\section{Introduction}
+\label{sec:intro}
+Navigation of autonomous vehicles is based on sensor information recorded by the vehicle while moving.
+In order to perceive its environment, modalities like radar point clouds and camera images deliver complementary information about the environment.
+Having a variety of sensors is important since they have different failure modes and weaknesses~\cite{nabati2021centerfusion}: Camera images give fine-grained information about the scene but single images do not directly record depth of obstacles and are sensitive to lighting and weather conditions~\cite{bijelic2020seeing}.
+Meanwhile, radar measurements explicitly record depth, are independent of ambient illumination conditions and comparatively robust to adverse weather but have a coarser spatial resolution.
+In order for perception to reliably function based on multi-sensor streams, camera frames and radar measurements need appropriate spatial and temporal alignment~\cite{nabati2021centerfusion}.
+Recent advances in generative simulation have enabled generation of photorealistic camera sequences~\cite{wang2024drivedreamer}.
+However, physical simulation of synchronized radar signals exhibits considerable fidelity-computation trade-offs~\cite{schuessler2021realistic} due to the complicated physical reflection and propagation effects with the environment.
+
+\begin{figure}
+    \centering
+    \includegraphics[width=\linewidth]{images/title.png}
+    \caption{Based on camera inputs, C3P-dar represents the point cloud geometry through a spatial Poisson intensity function and marking fields for RCS and Doppler velocity. The intensity function gives rise to generated location samples which in turn are marked with RCS and Doppler attributes.}
+    \label{fig:titlefig}
+\end{figure}
+
+Conditional generative models can serve as a data-driven approach that directly learns radar patterns conditional on camera information.
+We call this task \textit{camera-to-radar point cloud generation} and it comes with structural difficulties: 
+The camera input signal is dense --- outputs should have a sparse point pattern structure with variable detection counts in real observations (ground truth) and must be reflected by the model.
+Further, each detection carries a radar cross section (RCS), which quantifies how strongly the reflecting object scatters the radar signal back to the sensor, and a signed radial velocity measured via the Doppler effect. Both attributes vary between points within observed ground truth configurations.
+First successful steps have recently been taken in this direction~\cite{borreda2026radargen,alkanat2024automotive} of generating synthetic radar signals through learning dense spatial distribution and attribute fields through a regression approach and sampling based on a filtering approach.
+
+% Conditional generative approaches like RadarGen~\cite{borreda2026radargen} tackle this task by modelling the spatial concentration of radar point density as a Gaussian mixture which is estimated based on image features in a conditional denoising diffusion scheme.
+% A probabilistic model for the point pattern occurrence can be used to sample synthetic point configurations but also, a measured point pattern can be scored based on the model with respect to its fit with the camera recordings.
+% Thus, a real-world-validated prediction model may serve as method to assess sensor consistency.
+
+% Training a generative end-to-end model for conditional point cloud sampling comes with its structural difficulties: The camera input signal is continuous and dense --- outputs should have a sparse point pattern structure where detection counts are variable in the ground truth and should be reflected in the model samples.
+% Further, each point site comes with non-trivial continuous radar cross section (RCS) and Doppler marks which should realistically vary between points within a predicted configuration.
+% RadarGen accomplishes this by fitting a latent decoder to a point density (obtained as Gaussian convolution with the point pattern), RCS and a Doppler feature map as a regression problem to ground truth.
+% This makes RadarGen the de-facto state-of-the-art model for camera-to-radar point cloud synthesis and our main reference baseline.
+
+Here, we instead propose \textit{C3P-dar} (Conditional Poisson Point Processes for Radar), a method designed to set up a specific underlying spatial statistical model to solve the task. % to learn camera-conditioned point cloud generative models.
+Guided directly by the data structure of radar point clouds, we propose to install a conditional Poisson point process model and derive a principled likelihood loss function which enables end-to-end training. 
+% their spatial distribution and the estimated number of detected points, we propose to move away from least-squares regression and instead install a conditional marked Poisson point process model.
+Conditional on dense camera inputs, our model represents spatial occupation statistics with a continuous intensity function and RCS and Doppler attributes as dense fields as illustrated in \cref{fig:titlefig}.
+Parametrized by a neural network, C3P-dar prescribes how and how many points to sample based on the intensity representation.
+% if trained on the negative log-likelihood loss function which can be evaluated efficiently in closed form.
+% This enables end-to-end training of our model when the intensity function and mark features (RCS and Doppler) are parametrized by a neural network.
+Our model carries architectural flexibility, is simple and efficient to train and evaluate and has a natural point count estimator built-in by the Poisson statistics.
+We summarize our contributions as follows:
+\begin{itemize}
+    \item We present C3P-dar, a conditional camera-to-radar generation method formulated from mathematical first principles. 
+    Based on marked Poisson statistics, it \textit{features explicit count estimation and direct attribute supervision}.
+    \item Based on a selection of different architectures, we show that C3P-dar \textit{flexibly integrates through its likelihood loss} and enables end-to-end training. 
+    Compact and efficient single-pass architectures reach \textit{state-of-the-art performance with up to ten times fewer parameters and being four times more time-efficient} than previous methods.
+    \item Motivated by our observations, we propose an \textit{extended evaluation protocol} for camera-to-radar generation which is applicable to arbitrary models which can be sampled. 
+    Our protocol disentangles count regression, spatial distribution modelling and attribute accuracy.
+\end{itemize}
+Published code can be found at \texttt{TBA}.
+
+% main contributions: - cmppp formulation with explicit count regression and direct supervision via marks (model from first principles) - compact and efficient single-pass architecture for radar signal prediction - evaluation protocol separating count, spatial distribution, attributes; measure of camera-radar sensor consistency 
+
+% main empirical findings

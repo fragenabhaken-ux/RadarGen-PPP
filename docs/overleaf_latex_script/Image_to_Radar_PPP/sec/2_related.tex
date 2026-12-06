@@ -1,0 +1,41 @@
+\section{Related Work}
+\label{sec:related-work}
+
+%radar simulation and generation (physics-based, learned simulation, camera-conditioned modeling?)
+
+%point process models in deep learning, CMPPP for OD
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+%RadarGen represents spatial radar observations through Gaussian-splatted BEV maps, introducing a smoothing bandwidth before image-based encoding. Its point-cloud reconstruction subsequently requires a recovery procedure. Our formulation instead supervises the predicted intensity directly at observed detection locations and uses its integral to model cardinality, without constructing Gaussian-smoothed spatial targets.
+
+%To reuse a pretrained image autoencoder, RadarGen represents each scalar radar field as a three-channel image by replicating its values across channels. After decoding, the channels are averaged to recover a scalar field. This interface enables reuse of pretrained image-generation components but introduces an image representation between the radar observations and the learning objective. Our models instead predict one scalar output channel for intensity, RCS, and Doppler.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\textbf{Radar point-cloud synthesis} has been studied for data augmentation and sensor simulation. 
+Nawaz et al.~\cite{nawaz2024radar} use a PointNet++ GAN to generate radar scenes for radar validation.
+NeuRadar~\cite{rafidashti2025neuradar} instead learns a scene representation from radar, camera, and LiDAR data and renders the sensors from novel viewpoints; its probabilistic variant models radar detections as a random finite set. 
+Other generative approaches use different conditions and outputs: 4DRad-Diffusion~\cite{kwok20254drad} generates foreground radar points conditioned on 3D boxes and background points conditioned on LiDAR, while GenRadar~\cite{chen2025genradar} generates range--azimuth maps from fused multi-radar features.
+
+\textbf{Camera-conditioned radar generation} is more directly related to our task. 
+To address the scarcity of automotive radar data, Alkanat and Pandharipande~\cite{alkanat2024automotive} train a CNN on camera images and radar point clouds from the RADIal dataset~\cite{Rebut_2022_CVPR} to predict a Gaussian-mixture density over radar-return locations. 
+They sample synthetic point clouds from the predicted density. 
+Song et al.~\cite{song2025simulating} use a camera image, a LiDAR point cloud, and radar ego-velocity to simulate 4D radar. 
+They propose two models: Dis-Net which predicts the spatial distribution and number of returns, while RSS-Net predicts return strength from appearance and geometry. 
+
+RadarGen~\cite{borreda2026radargen} addresses the same \textbf{camera-to-radar generation task} as our work. 
+It uses a SANA~\cite{xie2024sana}-based latent diffusion model to generate radar-density, RCS, and Doppler maps from multi-view camera images of driving scenes. 
+Generation is conditioned on bird's eye view (BEV) appearance, semantic, and radial-velocity maps derived from the camera images using pretrained depth, segmentation, and optical flow estimation models. 
+RadarGen converts sparse radar detections into dense BEV target maps: Gaussian smoothing produces the point-density map, while Voronoi tessellation produces the RCS and Doppler maps by assigning each cell the marks of its nearest detection. 
+To recover point locations from the generated dense maps, RadarGen solves a non-negative, \(\ell_1\)-regularized optimization problem that finds a sparse point map whose Gaussian-blurred version best matches the generated density map. 
+It then reads the RCS and Doppler values from the generated mark maps at those locations. 
+We use RadarGen as the principal comparison baseline in our experiments.
+Apart from improving in evaluation metrics, our model C3P-dar gives rise to a natural point count estimator which fixes oversampling which we observe in RadarGen. 
+
+A methodological parallel exists in the CMPPP framework by Riedlinger et al.~\cite{riedlinger2026emptyspace}.
+CMPPP formulates monocular object detection in street scenes as a \textbf{conditional marked PPP}. 
+Each object is represented by its center location as a point, with its bounding-box dimensions and class encoded as marks. 
+The PPP formulation naturally provides void-space probabilities which are central to CMPPP: the probability that a queried image region contains no object. 
+Their experiments show these probabilities to be well calibrated.
+We devise a similar Poisson point-process formulation for automotive radar generation, treating each detection’s BEV location as an event and its RCS and radial velocity as marks; the variable-length set of observed detections directly supervises our predicted intensity and mark fields.

@@ -1,0 +1,472 @@
+% Moved forward in the script
+%\begin{figure*}[t]
+%    \centering
+%    \includegraphics[width=\textwidth]{images/C3P-dar.png}
+%    \caption{
+%        Unified overview of the models trained for image-to-radar generation with the C3P-dar objective.
+%        Multi-view camera images are preprocessed using UniDepthV2~\cite{piccinelli2025unidepthv2}, Mask2Former~\cite{cheng2022masked}, and UniFlowMatch~\cite{zhang2025ufm} to generate aligned BEV appearance, semantic, and radial-velocity conditioning maps.
+%        These maps are processed by a one-shot predictor using the RadarGen architecture adapted with the C3P-dar loss, a DINOv3-based model with a compact Transformer Neck (C3P-dar-Dv3), or a ResNet-50-based model with Transformer Neck (C3P-dar-RN50).
+%        They are trained with a Poisson point process likelihood and $\ell_1$ mark losses and deterministically predict log-intensity and the two marking fields for RCS and Doppler.
+%        At inference, we sample locations from the predicted intensity and assigns RCS and Doppler attributes from the corresponding marking fields.
+%        Stochasticity enters only through this sampling step.
+%    }
+%    \label{fig:sana_architecture}
+%\end{figure*}
+
+
+\section{Experiments and Analysis}
+\label{sec:experiments}
+Based on a set of guiding questions, we investigate the quality of C3P-dar samples and method scalability by different architectural and experimental design choices. 
+% Our experiments test whether the PPP loss enables the models to reproduce radar detections in count, spatial distribution, and marks, while retaining downstream utility.
+
+\subsection{Experimental Setup}
+\label{sec:experimental_setup}
+\paragraph{Data.}
+In order to reliably estimate velocity from camera frames, we follow the structure of RadarGen in having two consecutive frames $\{t, t + \Delta t\}$ as model input.
+We evaluate on the MAN TruckScenes~\cite{fent2024neurips-man} v1.2-trainval with the official training and validation splits, excluding low-light scenes.  
+All models receive the same camera-derived conditioning as \(512\times512\) BEV maps covering \([-50,50]\,\mathrm{m}\) along both axes.
+
+\paragraph{Model Overview.}
+% We compare the released pretrained RadarGen model with the predictor architectures and variants described in Section~\ref{sec:method}. 
+As a principal baseline, we evaluate RadarGen without retraining, using the public checkpoint\footnote{\url{https://huggingface.co/TomerBo/RadarGen_600M_512px_TS}}, 20 diffusion steps, and released point-recovery settings. 
+Our results reproduced using controlled random seeds differ marginally, so we report published results from \cite{borreda2026radargen} separately.
+% , as the authors' released configuration specifies MAN TruckScenes v1.0-trainval.
+
+The proposed C3P-dar training scheme introduced in \cref{sec:method} does not strictly fix a model architecture.
+We therefore investigate three variants of our model built around three backbone predictor architectures:
+\begin{itemize}
+    \item \textit{C3P-dar loss reference (RadarGen adaptation)}: We apply the C3P-dar loss to an adaptation of the RadarGen~\cite{borreda2026radargen} model to compare the training schemes under minimal model change. Notably, our adaptation removes noise in radar-latent input and diffusion steps making our model's inference deterministic and significantly faster.
+    \item \textit{DINOv3 Transformer (C3P-dar-Dv3)}: Introducing a pretrained DINOv3~\cite{oriane2026dinov3} backbone to process the conditioning maps separately, finetuned with modality-specific LoRA~\cite{hu2022lora} adapters.
+    The resulting features are processed by a 12-layer transformer neck with four attention heads per layer, followed by an upsampling prediction head.
+    \item \textit{ResNet-50 Transformer (C3P-dar-RN50)}:
+    We additionally investigate an ImageNet~\cite{deng2009imagenet}-pretrained ResNet-50~\cite{he2016deep} backbone.
+    A learned projection aligns its features with a larger 12-layer transformer neck with nine attention heads per layer, while retaining the same prediction-head architecture.
+\end{itemize}
+
+% We ablate backbone initialization, transformer-neck capacity, and visual-backbone choice. 
+Model-specific training settings, compute, and final checkpoints are documented in the appendix.
+% We evaluate the last saved checkpoint of each completed training run. 
+% For validation, we generate one point cloud per input using controlled sampling seeds.
+A schematic illustration of our model is shown in \cref{fig:sana_architecture}.
+C3P-dar processes 4-way camera inputs for two consecutive time steps  and employs the preprocessing used also by RadarGen to arrive at BEV conditioning modalities (appearance, semantics and velocity).
+The latter are subsequently fed through the backbone predictor architecture to compute the Poisson intensity, RCS and Doppler fields which are supervised by the joint likelihood loss introduced in \cref{sec:method}.
+The obtained field representations are then sampled according to the introduced sampling scheme.
+% The SANA-based and DINOv3-Transformer architectures are illustrated in \cref{fig:sana_architecture} and \cref{fig:dinov3_architecture}, respectively. % ???
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+
+\subsection{Evaluation Protocol}
+\label{sec:evaluation_metrics}
+In order to assess the realism of camera-to-point cloud generation, we evaluate different aspects of samples motivated from the data structure established in \cref{sec:method}.
+Additionally, we evaluate model-specific aspects related to implementation and runtime.
+% We report metrics for point-cloud fidelity, radar marks, downstream object detection, and computational efficiency.
+In the following, we describe the used metrics grouped by the quality they resolve.
+Since the RadarGen evaluation protocol already captures some of them, we make those quantities which we newly introduce for evaluation explicit.
+Throughout, we highlight evaluation metrics that originate from the RadarGen protocol with a dagger ${}^\dagger$ symbol.
+
+\paragraph{Point-cloud fidelity.}
+In order to assess the statistical count correctness of the samples, we report \textit{per-frame count mean absolute error} ($\widetilde{N}$-MAE).
+%observed ($N$) and generated ($\widetilde{N}$) detection counts as well as.
+The sampled point count $\widetilde{N}$ is applicable to any point cloud model that can be sampled.
+As a control experiment for the stochastic behavior of $\widetilde{N}$ for C3P-dar, we additionally register the intensity-derived \textit{expected count MAE} ($\widehat{N}$-MAE). 
+% We report the mean generated and observed detection counts and the per-frame count MAE. For PPP models, we also integrate the predicted intensity over the full BEV domain to obtain the expected count, independently of point sampling.
+For spatial geometry, we otherwise follow the RadarGen~\cite{borreda2026radargen} protocol reporting location \textit{Chamfer distance} (CD${}^\dagger$), 
+\begin{align*}
+    \mathrm{CD}(\{x_i\}_{i=1}^N, \{y_j\}_{j=1}^M) &= \frac{1}{2N}\sum_{x_i} \min_{y_j}\|x_i - y_j\|_2 \\
+      &\hspace{10pt}+ \frac{1}{2M}\sum_{y_j} \min_{x_i}\|x_i - y_j\|_2, 
+%    \\
+\end{align*}
+%\textit{point-cloud IoU at} \(1\,\mathrm{m}\) (IoU@1m${}^\dagger$), 
+and \textit{location maximum mean discrepancy} (MMD${}^\dagger$) with the kernel from \cite{borreda2026radargen} $k(x,y)=\sum_{k=-2}^2 \exp({-\frac{\|x-y\|^2}{2^k\sigma}})$ where $\sigma$ is the point-cloud-dependent variance in the merged point clouds
+\begin{align*}
+    \mathrm{MMD}(\{x_i\}_{i=1}^N, \{y_j\}_{j=1}^M) &= \frac{1}{N^2}\sum_{i,i'}k(x_i,x_{i'})\\
+    &\hspace{-47.5pt}- \frac{2}{NM}\sum_{i,j}k(x_i,y_j) + \frac{1}{M^2} \sum_{j,j'}k(y_j,y_{j'}).
+\end{align*}
+Additionally we report \textit{distance-and-attribute precision} (DA-Prec${}^\dagger$), \textit{recall} (DA-Rec${}^\dagger$), and \textit{F1-score} (DA-F1${}^\dagger$). 
+The DA-metrics are based on 1-to-1 matching between ground truth and sample; we provide thresholds and assignment details in the appendix.
+
+\paragraph{Mark fidelity.}
+Following RadarGen, we report \textit{MMD between the generated and observed point attribute distributions} (RCS-MMD${}^\dagger$, Doppler-MMD${}^\dagger$, respectively). 
+We stress, that MMD compares the statistical distributions of marks irrespective of their assigned locations.
+Therefore, we additionally report \textit{RCS and Doppler MAE} evaluated at ground truth point locations, e.g. %, in dBsm and \(\mathrm{m}\,\mathrm{s}^{-1}\), respectively.
+$$ \text{RCS-MAE}(Y, r_\theta) = \frac{1}{|Y|} \sum_{(x_i, (r_i,v_i))\in Y} |r_i - r_\theta(x_i)|. $$
+
+% Foreground metrics are in no table that is Appendix stuff?
+%\paragraph{Foreground fidelity.}
+%This set of metrics from RadarGen evaluates detections within the BEV footprints of object annotations and include \textit{object hit rate} (HR${}^\dagger$), \textit{density similarity} (DS${}^\dagger$%, per-object count agreement $\min(\widetilde N,N)/\max(\widetilde N,N)$
+%) and \textit{Chamfer distance} (Obj.-CD${}^\dagger$), computed only for object footprints containing both, observed and generated detections. 
+% and \textit{class-specific MMD}. % compares foreground distributions after transforming detections into object-local coordinates.
+
+
+\paragraph{Downstream object detection.}
+We apply the VoxelNeXt~\cite{chen2023voxelnext} checkpoint from RadarGen~\cite{borreda2026radargen}, trained on real MAN TruckScenes radar, to the generated point clouds and report the \textit{mean average precision} (mAP${}^\dagger$) for cars, trucks and trailers within 50\,m, computed with the MAN TruckScenes devkit\footnote{\url{https://github.com/TUMFTM/truckscenes-devkit}}.
+The \textit{nuScenes detection score}~\cite{caesar2020nuscenes} (NDS${}^\dagger$) additionally accounts for the mean translation, scale, orientation, velocity and attribute errors of matched boxes.
+The detector-free \textit{hit rate}${}^\dagger$ is the fraction of annotated objects containing real radar points whose box footprint also contains at least one generated point.
+% We evaluate generated point clouds with a VoxelNeXt~\cite{chen2023voxelnext} adaptation trained on MAN TruckScenes radar data with the same checkpoint used in RadarGen.
+% , a 3D object detector adapted and trained by the RadarGen authors on MAN TruckScenes radar data. Given a radar point cloud, it predicts 3D bounding boxes and classes for cars, trucks, and trailers. We use the checkpoint supplied by the authors and apply it unchanged to both real and generated point clouds; results on real radar provide a reference for interpreting performance on generated clouds. 
+% We report \textit{mean average precision} (mAP) and the three-class \textit{nuScenes detection score}~~\cite{caesar2020nuscenes} (NDS) used in the RadarGen evaluation. 
+% mAP summarizes the precision–recall tradeoff for cars, trucks, and trailers, averaging over classes and center-distance matching thresholds. NDS combines mAP with measures of bounding-box translation, scale, orientation, velocity, and attribute accuracy. 
+% Detector input preparation and score aggregation are specified in the supplementary material.
+
+\paragraph{Computational efficiency.}
+%We report total model parameters (Params) in millions and generation latency (Inference) in seconds. 
+%Latency measures point-cloud generation with camera-derived conditioning computed in advance; it excludes conditioning preprocessing. 
+%Measurement settings are reported with the results.
+We report total model parameters (Params) including the encoder and decoder of RadarGen, as they are replaced in other architectures, but without unused text embedding residuals of SANA. 
+Additionally, we report the used training cost and used GPU in GPU hours (Training) and the generation latency (Inference) in seconds on a Nvidia GH200 without the RadarGen specific preprocessing stack.
+
+% \paragraph{Aggregation and reporting.}
+% We evaluate the released RadarGen checkpoint and our models on the same validation inputs, using controlled sampling seeds. 
+% Point-cloud metrics are computed per frame and reported as means \(\pm\) standard deviations across frames; these standard deviations reflect frame-to-frame variation, not variation across training runs. 
+% VoxelNeXt mAP and NDS are aggregated over the validation set and reported without standard deviations. 
+% We list RadarGen’s published results separately from our evaluation of its released checkpoint. 
+% We also provide qualitative visualizations of generated point clouds, their RCS and Doppler marks, and the corresponding VoxelNeXt detections. 
+% Complete metric definitions, aggregation rules, empty-set conventions, and foreground evaluations are provided in the supplementary material.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{images/comparison_01_51c56c71_frame100.png}
+    \caption{
+    Qualitative comparison between C3P-dar-Dv3 and RadarGen on a straight-road validation scene.
+    Columns show spatial locations (left), RCS (center), and radial velocity (right).
+    The top row displays ground-truth radar and we added sampled point clouds for direct comparison for both models.
+    % The blue and peach bands show C3P-dar-Dv3 (ours) and RadarGen, respectively, each with predicted spatial and mark heatmaps followed by a sampled point cloud.
+    The pink rectangle marks the ego vehicle.
+    % Both models recover the dominant spatial structure.
+    % RadarGen produces sharper-looking structures but too many returns relative to ground truth.
+    % C3P-dar-Dv3 more closely reproduces the observed spatial distribution, illustrating that visual sharpness alone is not a reliable indicator of radar fidelity.
+    }
+    \label{fig:qualitative_examples}
+\end{figure}
+
+\subsection{Results}
+\label{sec:results}
+We make the difference between our reproduced measurements and the reported results from \cite{borreda2026radargen} explicit by marking the latter with an asterisk (*).
+
+
+% We first examine whether the models reproduce the observed detection count, then assess their spatial fidelity, mark accuracy, downstream utility, and computational cost. Table~\ref{tab:generation_results} summarizes the results. Figure~\ref{fig:qualitative_examples} presents three validation scenes, comparing ground-truth radar with predictions from DINOv3-Transformer and RadarGen. For each scene, we show the predicted spatial and mark heatmaps alongside sampled point clouds, visualized by point locations, radar cross section (RCS), and radial velocity.
+% ============================================================
+% WHOLE-SCENE GENERATION METRICS
+% ============================================================
+
+% Required: \usepackage{booktabs,graphicx}
+
+
+\begin{table*}[t]
+\centering
+\caption{Core point cloud metrics (Position, RCS, Doppler) as well as annotated Object Detection and Cost metrics for all model variants. 
+Values are shaded from worst (light gray) to best (black and underlined), * means reported in \cite{borreda2026radargen}, and ${}^\dagger$ was proposed by \cite{borreda2026radargen}.}
+\label{tab:main}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{lcccccccccccc}
+\toprule
+ & \multicolumn{2}{c}{Position} & \multicolumn{2}{c}{RCS} & \multicolumn{2}{c}{Doppler} & \multicolumn{3}{c}{Detection} & \multicolumn{3}{c}{Cost} \\
+\cmidrule(lr){2-3} \cmidrule(lr){4-5} \cmidrule(lr){6-7} \cmidrule(lr){8-10} \cmidrule(lr){11-13}
+Model & CD${}^\dagger$ $\downarrow$ & MMD${}^\dagger$ $\downarrow$ & MAE $\downarrow$ & MMD${}^\dagger$ $\downarrow$ & MAE $\downarrow$ & MMD${}^\dagger$ $\downarrow$ & Hit rate${}^\dagger$ $\uparrow$ & mAP${}^\dagger$ $\uparrow$ & NDS${}^\dagger$ $\uparrow$ & Params $\downarrow$ & Training $\downarrow$ & Inference $\downarrow$ \\
+ & \hspace{-5pt}[m] &  & \hspace{-5pt}[dBsm] &  & \hspace{-5pt}[m/s] &  & \hspace{-5pt}[\%] &  &  & \hspace{-5pt}[M] & \hspace{-5pt}[GPUh] & \hspace{-5pt}[s] \\
+\midrule
+% RadarGen
+RadarGen \cite{borreda2026radargen} & \textcolor[HTML]{666666}{1.68*} & \textcolor[HTML]{5E5E5E}{0.056*} & -- & \textcolor[HTML]{020202}{0.09*} & -- & \textcolor[HTML]{808080}{0.31*} & \textcolor[HTML]{1F1F1F}{66*} & \textcolor[HTML]{3A3A3A}{0.11*} & \textcolor[HTML]{474747}{0.30*} & \textcolor[HTML]{565656}{592*} & 384* (L40) & \textcolor[HTML]{808080}{1.5*} \\
+\quad reproduced & \textcolor[HTML]{575757}{1.669} & \textcolor[HTML]{808080}{0.0582} & \textcolor[HTML]{808080}{6.07} & \underline{\textcolor[HTML]{000000}{0.087}} & \textcolor[HTML]{808080}{3.17} & \textcolor[HTML]{808080}{0.308} & \underline{\textcolor[HTML]{000000}{67.13}} & \textcolor[HTML]{6C6C6C}{0.0876} & \textcolor[HTML]{6B6B6B}{0.2830} & \textcolor[HTML]{7E7E7E}{829.7} & -- & \textcolor[HTML]{808080}{1.062} \\
+\quad C3P-dar loss & \textcolor[HTML]{808080}{1.698} & \textcolor[HTML]{525252}{0.0552} & \textcolor[HTML]{252525}{5.03} & \textcolor[HTML]{2D2D2D}{0.147} & \textcolor[HTML]{212121}{2.12} & \textcolor[HTML]{4C4C4C}{0.231} & \textcolor[HTML]{808080}{62.48} & \textcolor[HTML]{090909}{0.1326} & \textcolor[HTML]{040404}{0.3313} & \textcolor[HTML]{808080}{840.0} & 379 (GH200) & \underline{\textcolor[HTML]{000000}{0.163}} \\
+\midrule
+% C3P-dar
+C3P-dar-Dv3 & \underline{\textcolor[HTML]{000000}{1.608}} & \textcolor[HTML]{020202}{0.0499} & \underline{\textcolor[HTML]{000000}{4.61}} & \textcolor[HTML]{808080}{0.257} & \underline{\textcolor[HTML]{000000}{1.75}} & \textcolor[HTML]{060606}{0.129} & \textcolor[HTML]{131313}{66.45} & \textcolor[HTML]{808080}{0.0783} & \textcolor[HTML]{808080}{0.2733} & \underline{\textcolor[HTML]{000000}{80.6}} & 378 (GH200) & \textcolor[HTML]{0D0D0D}{0.253} \\
+C3P-dar-RN50 & \textcolor[HTML]{262626}{1.635} & \underline{\textcolor[HTML]{000000}{0.0498}} & \textcolor[HTML]{1C1C1C}{4.93} & \textcolor[HTML]{212121}{0.131} & \textcolor[HTML]{040404}{1.79} & \underline{\textcolor[HTML]{000000}{0.120}} & \textcolor[HTML]{333333}{65.29} & \underline{\textcolor[HTML]{000000}{0.1366}} & \underline{\textcolor[HTML]{000000}{0.3333}} & \textcolor[HTML]{1B1B1B}{239.0} & 378 (GH200) & \textcolor[HTML]{090909}{0.225} \\
+\midrule
+% reference
+GT Radar & -- & -- & -- & -- & -- & -- & \textcolor[HTML]{000000}{100.00} & \textcolor[HTML]{000000}{0.3843} & \textcolor[HTML]{000000}{0.4858} & -- & -- & -- \\
+\bottomrule
+%\vspace{-15pt}
+\end{tabular}}
+\end{table*}
+
+\begin{table}[t]
+\centering
+\caption{DA precision, recall and F1 scores of the generated point clouds, matched one-to-one to the real radar points either only on position within 1\,m or jointly within {1\,m}, {8\,dBsm} RCS, and {2.5\,m/s} Doppler of a ground truth detection, as was proposed by \cite{borreda2026radargen}.}
+\label{tab:precision_recall}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{lcccccc}
+\toprule
+ & \multicolumn{3}{c}{Only Position} & \multicolumn{3}{c}{Position, RCS, Doppler} \\
+\cmidrule(lr){2-4} \cmidrule(lr){5-7}
+Model & Prec. $\uparrow$ & Recall $\uparrow$ & F1 $\uparrow$ & Prec.${}^\dagger$ $\uparrow$ & Recall${}^\dagger$ $\uparrow$ & F1${}^\dagger$ $\uparrow$ \\
+\midrule
+% RadarGen
+RadarGen \cite{borreda2026radargen} & -- & -- & -- & \textcolor[HTML]{484848}{0.26*} & \textcolor[HTML]{808080}{0.23*} & \textcolor[HTML]{808080}{0.24*} \\
+\quad reproduced & \textcolor[HTML]{808080}{0.299} & \underline{\textcolor[HTML]{000000}{0.455}} & \textcolor[HTML]{808080}{0.355} & \textcolor[HTML]{808080}{0.203} & \underline{\textcolor[HTML]{000000}{0.305}} & \textcolor[HTML]{808080}{0.240} \\
+\quad C3P-dar loss & \textcolor[HTML]{0D0D0D}{0.389} & \textcolor[HTML]{808080}{0.343} & \textcolor[HTML]{656565}{0.359} & \textcolor[HTML]{212121}{0.300} & \textcolor[HTML]{808080}{0.261} & \textcolor[HTML]{414141}{0.276} \\
+\midrule
+% C3P-dar
+C3P-dar-Dv3 & \textcolor[HTML]{262626}{0.369} & \textcolor[HTML]{676767}{0.365} & \textcolor[HTML]{4A4A4A}{0.363} & \textcolor[HTML]{1B1B1B}{0.306} & \textcolor[HTML]{0C0C0C}{0.301} & \textcolor[HTML]{131313}{0.302} \\
+C3P-dar-RN50 & \underline{\textcolor[HTML]{000000}{0.399}} & \textcolor[HTML]{6B6B6B}{0.361} & \underline{\textcolor[HTML]{000000}{0.374}} & \underline{\textcolor[HTML]{000000}{0.334}} & \textcolor[HTML]{090909}{0.302} & \underline{\textcolor[HTML]{000000}{0.313}} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+
+
+% Hast du gerade noch die Möglichkeit, die "Count fidelity"-Metriken ohne Std in eine eigene Tabelle zu extrahieren?
+
+\begin{table}[t]
+\centering
+\caption{Count-fidelity evaluation. Mean counts are ranked by their absolute deviation from the ground-truth mean count $1123.8$. %Shading progresses from worst (light gray) to best (black and underlined).
+}
+\resizebox{0.925\linewidth}{!}{%
+\begin{tabular}{lcccc}
+\toprule
+ & \multicolumn{2}{c}{Predicted count} & \multicolumn{2}{c}{Count error} \\
+\cmidrule(lr){2-3} \cmidrule(lr){4-5}
+Model
+& mean $\widetilde{N}$
+& mean $\widehat{N}$
+& $\widetilde{N}$-MAE $\downarrow$
+& $\widehat{N}$-MAE $\downarrow$ \\
+\midrule
+RadarGen\cite{borreda2026radargen} & -- & -- & -- & -- \\
+\quad reproduced & \textcolor[HTML]{808080}{1747.6} & -- & \textcolor[HTML]{808080}{633.8} & -- \\
+\quad C3P-dar loss & \textcolor[HTML]{181818}{995.3} & \textcolor[HTML]{808080}{994.8} & \textcolor[HTML]{0D0D0D}{198.1} & \textcolor[HTML]{808080}{196.6} \\
+\midrule
+% C3P-dar-Dv3
+% & \textcolor[HTML]{202020}{1027.3} & \textcolor[HTML]{404040}{1028.1}
+% & \textcolor[HTML]{202020}{167.0} & \textcolor[HTML]{202020}{163.8} \\
+C3P-dar-Dv3 & \underline{\textcolor[HTML]{000000}{1108.9}} & \underline{\textcolor[HTML]{000000}{1109.0}} & \underline{\textcolor[HTML]{000000}{148.9}} & \underline{\textcolor[HTML]{000000}{146.0}} \\
+C3P-dar-RN50 & \textcolor[HTML]{121212}{1023.5} & \textcolor[HTML]{5F5F5F}{1023.8} & \textcolor[HTML]{070707}{174.8} & \textcolor[HTML]{434343}{172.4} \\
+\bottomrule
+\end{tabular}}
+\label{tab:count_fidelity}
+\vspace{-5pt}
+\end{table}
+
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+% Moved forwards
+%\begin{figure}[t]
+%    \centering
+%    \includegraphics[width=\linewidth]{images/comparison_01_51c56c71_frame100.png}
+%    \caption{
+%    Qualitative comparison between C3P-dar-Dv3 and RadarGen on a straight-road validation scene.
+%    Columns show spatial locations (left), RCS (center), and radial velocity (right).
+%    The top row displays ground-truth radar and we added sampled point clouds for direct comparison for both models.
+    % The blue and peach bands show C3P-dar-Dv3 (ours) and RadarGen, respectively, each with predicted spatial and mark heatmaps followed by a sampled point cloud.
+%    The pink rectangle marks the ego vehicle.
+    % Both models recover the dominant spatial structure.
+    % RadarGen produces sharper-looking structures but too many returns relative to ground truth.
+    % C3P-dar-Dv3 more closely reproduces the observed spatial distribution, illustrating that visual sharpness alone is not a reliable indicator of radar fidelity.
+%    }
+%    \label{fig:qualitative_examples}
+%\end{figure}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\paragraph{Statistical Model.}
+%Our main contributions consist of the training scheme and the C3P-dar model formulation and implementation.
+Our main contributions consist of the formulation of the C3P-dar training regime, implementation and evaluation.
+%We first compare RadarGen~\cite{borreda2026radargen} with a minimally modified version trained using the C3P-dar loss, thereby isolating the effect of the loss as far as possible (\cref{tab:main}).
+We first compare RadarGen~\cite{borreda2026radargen} with a minimally modified version trained using the C3P-dar loss.
+Those changes break down to removing noise inputs and the bottlenecked output from RadarGen's Flow-Matching model only.
+Comparing both models' performance thus isolates the effect of our loss as far as possible (\cref{tab:main,tab:precision_recall}).
+%We observe that C3P-dar is competitive with RadarGen in most $\dagger$-metrics, with two notable exceptions: C3P-dar lacks in RCS-MMD which exclusively measures differences in numerical frequency. 
+We observe that C3P-dar is competitive with or improves upon RadarGen in most ${}^\dagger$-metrics, with three notable exceptions: RCS-MMD, Hit rate and DA-recall. 
+
+In the next paragraph we will show that at least Hit-rate and DA-recall are effects of RadarGen oversampling the number of points per prediction. 
+But while RadarGen is genuinely better at RCS-MMD, we stress again that MMD is a metric comparing the location independent distribution of RCS values in each point cloud, and we regard it as significant to measure whether each generated point is given a mark that is sensible where it is generated, as measured by MAE.
+%Taking correlation with location into account with RCS-MAE, C3P-dar has superior accuracy.
+%Another exception is object hit rate which we will re-visit in \cref{fig:count_sweep}.
+
+And indeed, we see improvements of $\shortminus 17.1\%$ in RCS-MAE and $\shortminus 33.1\%$ in Doppler-MAE which supports our joint marked Poisson formulation.
+The point count statistics improve by almost $70\%$ showing that C3P-dar's statistical model is much closer to observed ground truth counts (relative error improves by $38.8$ pp compared with RadarGen). % from $56.4\%$ for RadarGen to $17.6\%$).
+We also report the mean $\widetilde{N}$ and expected $\widehat{N}$ predicted count and the corresponding MAEs for all models in \cref{tab:count_fidelity}.
+We observe throughout that the average sampled count $\widetilde{N}$ agrees with the average expected count $\widehat{N}$.
+In average MAE, the Poisson estimator $\widehat{N}$ has marginally smaller error than $\widetilde{N}$.
+
+\paragraph{Quantitative Effects of Over-Sampling.}
+As shown in \cref{tab:count_fidelity}, %,fig:qualitative_examples},
+RadarGen tends to overestimate the point count, despite producing a solid spatial point distribution.
+We argue that most of the core metrics in \cref{tab:main,tab:precision_recall} on which RadarGen adaptation is merely competitive, improve when more points are sampled from the same spatial distribution.
+%We test this claim in \cref{fig:count_sweep} by sweeping the sample counts in both models and recording metrics respectively.
+%We see that, e.g., DA-Recall, BEV-IoU@1m and Object Hit Rate both behave monotonically increasing (to better values) with increasing sample count.
+%For reference, we include a marker for the mean ground truth count and the operating points of both RadarGen and C3P-dar.
+%In both cases, we see that increasing C3P-dar's sample count to the level of RadarGen would also favor our method.
+For this purpose we isolate the effect of oversampling the point cloud on the metrics by giving each predicted frame of the validation dataset a fixed budget $b$ of points to sample, see \cref{fig:tradeoff}.
+For RadarGen we subsample to the top-$b$ highest scored deconvolved points, for C3P-dar sampling a fixed number of points is native by scaling. 
+Unsurprisingly, sampling more points increases the likelihood of recalling a GT point at the cost of precision and it also increases the likelihood of hitting an annotated vehicle.
+Thus we argue that under comparable sampling regimes C3P-dar outperforms RadarGen in these metrics. 
+However, we will note that RadarGen performs comparably quite well with only a limited number of the top scored points and is genuinely better at the RCS-MMD metric.
+
+\paragraph{Backbone Models and Efficiency.}
+The second and third last rows of \cref{tab:main} show that retaining the RadarGen architecture limits the performance of C3P-dar.
+Allowing C3P-dar to use alternative architectures further improves performance across all quality metrics. %(?)
+Compared with the RadarGen adaptation, the DINOv3 variant, C3P-dar-Dv3, reduces RCS-MAE by further $8.3\%$, Doppler-MAE by $17.4\%$, and $\widetilde{N}$-MAE by $24.8\%$ with $90.3\%$ fewer parameters and $4.2\times$ faster point cloud generation than RadarGen.
+%C3P-dar-Dv3 also has $89.2\%$ fewer parameters than RadarGen and reduces generation time  per point-cloud sample by $72.4\%$ from $0.243$ to about $0.67$ seconds.
+%The ResNet50-based variant, C3P-dar-RN50, reduces inference time even by ~$84.7\%$~ due to its low computational latency.
+However, much of the baseline's inference time is due to RadarGen's Flow-Matching process, which currently is not compatible with our C3P-dar method. 
+Also note that we did not count the image preprocessing time of the input in the inference timing.
+
+\paragraph{Qualitative Comparison.}
+\Cref{fig:qualitative_examples} visualizes the predicted spatial distribution/intensity, RCS, and Doppler attributes for C3P-dar-Dv3 and RadarGen.
+The C3P-dar intensity field is spatially smoother than the mixture-like structure of RadarGen.
+The intensity function even exhibits box-like features which, compared with the ground truth point cloud, depict predicted vehicles in the environment.
+Instead of the Voronoi tessellations for RCS and Doppler rasters targeted by RadarGen, the mark fields in C3P-dar also show smooth structures which exist irrespective of the point samples.
+Comparing the ground truth and sampled point configurations, respectively, we see that straight line features from lanes are faithfully represented by both models -- arguably with cleaner, more precise structures in RadarGen. 
+The latter likely is a benefit of Flow-Matching in sampling since our single shot prediction needs to include uncertainty over the depth estimation, while RadarGen can commit during sampling to a single depth estimate to produce realistic looking radar detections.
+However, as is also reflected in the count MAE values and the mean reproduced count in \cref{tab:count_fidelity}, RadarGen has the tendency to severely over-estimate the number of points per scene.
+C3P-dar does not show this phenomenon and produces more accurate sample counts.
+
+\begin{figure}
+    \centering
+    %\includegraphics[width=\linewidth]{images/tradeoff_double.pdf}
+    %\includegraphics[width=0.85\linewidth]{images/tradeoff_joint.pdf}
+    \includegraphics[width=\linewidth]{images/tradeoff_grid.pdf}
+    %\input{tmp_Jonas/tradeoff_table}
+    
+    \caption{Key competitive metrics isolated from the effect of over- and undersampling. We sampled exact multiples of $100$ points per frame per method and compared metrics on the same budget of points. We also included the metrics under oracle knowledge of the GT number of points with stars and the values from \cref{tab:precision_recall,tab:main} with circles. The DA metrics are the same from \cref{tab:precision_recall} with the same thresholds.}
+    \label{fig:tradeoff}
+\end{figure}
+
+%Moved up for cleaner story
+%\paragraph{Quantitative Effects of Over-Sampling.}
+%As shown in \cref{tab:count_fidelity,fig:qualitative_examples}, RadarGen tends to overestimate the point count, despite producing a solid spatial point distribution.
+%We argue that most of the core metrics in \cref{tab:main} on which RadarGen adaptation is merely competitive, improve when more points are sampled from the same spatial distribution.
+%We test this claim in \cref{fig:count_sweep} by sweeping the sample counts in both models and recording metrics respectively.
+%We see that, e.g., DA-Recall, BEV-IoU@1m and Object Hit Rate both behave monotonically increasing (to better values) with increasing sample count.
+%For reference, we include a marker for the mean ground truth count and the operating points of both RadarGen and C3P-dar.
+%In both cases, we see that increasing C3P-dar's sample count to the level of RadarGen would also favor our method.
+
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=\textwidth]{images/voxelnext_RN50_scene9d1180_frame180_RCS_minus40_to_max.png}
+    \caption{
+        VoxelNeXt detections on real radar (left),  C3P-dar-RN50 (center) and RadarGen (right) for the same validation frame. 
+        Orange solid boxes denote ground-truth annotations; green dashed boxes denote predicted detections.
+        Points are colored by RCS for visualization.
+        VoxelNeXt receives point locations, RCS, and Doppler velocity.
+        The pink rectangle marks the ego vehicle.
+    }
+    \label{fig:downstream_detection}
+\end{figure*}
+
+\paragraph{Down-Stream Object Detection.}
+We evaluate mAP and NDS first on the real radar data to obtain a ceiling on the performance of generated object detection with $0.38$ mAP and $0.49$ NDS respectively. 
+By the definition of the hit rate in \cite{borreda2026radargen} the GT data scores a hit rate of $100\%$.
+%Already in the metrics presentation
+%We use the VoxelNeXt~\cite{chen2023voxelnext} implementation and checkpoint from RadarGen~\cite{borreda2026radargen}, trained on MAN TruckScenes radar point clouds, to predict bounding boxes from RadarGen and C3P-dar outputs.
+%In \cref{tab:main}, we report \textit{mean average precision} (mAP) and three-class \textit{nuScenes detection score}~\cite{caesar2020nuscenes} (NDS) scores as well as the ceiling performance measured on ground truth data ($0.38$ mAP and $0.49$ NDS).
+Compared with RadarGen, we improve by $+8.2\%$ in mAP ($\frac{0.1326-0.11}{0.3843-0.11}$) %9.6 <- ($0.11 \to 0.1366$)
+and over $+16.8\%$ in NDS ($\frac{0.3313-0.30}{0.4858-0.30}$) %17.9 <- ($0.3 \to 0.33$)
+relative to the ceiling performance.
+
+\Cref{fig:downstream_detection} illustrates the VoxelNeXt prediction on ground truth points compared with the prediction on generated C3P-dar and RadarGen points from camera input of the same scene.
+We see that the model makes similar predictions on both, the ground truth and the C3P-dar point clouds.
+However, on C3P-dar output, the model has two additional false negatives: one to the left of the pink ego vehicle and one in the front-facing area (top).
+On the other hand, we observe a large number of false positives on RadarGen output, which we hypothesize is due to a misalignment in the Doppler and RCS scores necessary for successful object detection, the improved MAE scores at least hint at such. %the excess points that are sampled.
+% \subsubsection{Count and Spatial Fidelity}
+% As explained in Section \ref{sec:method}, an inherent property of the PPP loss is that it accounts for both the number of radar detections and their spatial distribution. This is reflected in our results: Our models predict detection counts substantially more accurately than RadarGen, while DINOv3 outperforms it on most spatial-fidelity metrics. Since detection count is itself a physical property of a radar measurement, these results highlight a key advantage of the PPP formulation.
+
+% The validation frames contain \(1{,}123.77 \pm 316.89\) detections on average. RadarGen generates \(1{,}757.8\) detections per frame, with a count MAE of \(643\). Our DINOv3-Transformer generates \(1{,}027.3\) on average and reduces the count MAE to \(167\); the compact-neck variant achieves the lowest count MAE, \(149\).
+
+% Spatial fidelity is also strong. Compared with the released RadarGen checkpoint, DINOv3 improves Chamfer distance from \(1.668\) to \(1.654\), location MMD from \(0.058\) to \(0.050\), and BEV IoU from \(0.322\) to \(0.328\). The compact-neck variant achieves the lowest Chamfer distance, \(1.605\).
+
+% RadarGen has higher distance-and-attribute recall (\(0.305\) versus \(0.296\) for DINOv3) and a slightly higher object hit rate (\(0.7842\), compared with \(0.7837\) for the compact-neck variant). The next subsection examines how oversampling affects these coverage metrics. Qualitative examples in Fig.~\ref{fig:qualitative_comparison} show that RadarGen’s generated point clouds remain visually competitive with DINOv3’s, despite RadarGen’s higher detection count.
+
+% \subsection{Sensitivity to Oversampling}
+% \label{sec:oversampling}
+
+% Several standard point-cloud metrics, including those used by RadarGen, favor oversampling: they reward higher point counts even when the counts become less accurate. This exposes an inherent limitation of these metrics for radar generation: they can reward oversampling, although excess detections make the generated point cloud less faithful to a physical radar observation.
+
+% To test how these metrics respond to oversampling, we perform a controlled count sweep on the same 50 validation frames, keeping the model predictions and ground truth fixed. We vary the generated mean count from 100 to 2,000 points per frame in steps of 100. Both sampling methods let us adjust the generated point count after prediction. For our PPP model, we multiply the predicted intensity map by a shared scale factor to set the desired mean expected count, and resample the point clouds. RadarGen uses an optimization problem to transform the Gaussian-smoothed dense map into a sparse map, at which point a thresholds is used to recovered a sample point cloud. We vary the threshold shared across all 50 frames to control their mean count.
+
+% With the predicted fields fixed, changing the sampling density alone substantially affects the metrics (Fig.~\ref{fig:count_sweep}). As the point count increases, recall and object hit rate rise. Density similarity improves across most of the sweep, then declines at the highest counts as objects become overpopulated. Precision falls as more generated detections remain unmatched. Chamfer distance also decreases and BEV IoU increases in this sweep, reflecting improved spatial coverage.
+
+% At the ground-truth mean count of approximately \(1{,}096\) points, the methods have broadly similar spatial and object-coverage scores. DINOv3-Transformer versus RadarGen has Chamfer distance \(1.67\) versus \(1.73\,\mathrm{m}\), density similarity \(0.42\) versus \(0.44\), BEV IoU \(0.31\) versus \(0.30\), and object hit rate of approximately \(0.75\) for both. DINOv3-Transformer has higher distance-and-attribute recall (\(0.30\) versus \(0.24\)) and precision (\(0.30\) versus \(0.25\)), indicating better detection matching at a comparable point count.
+
+%\begin{figure}[t]
+%    \centering
+%    \includegraphics[width=\linewidth]{images/four_metrics_wo_mlmetrics_2x2.png}
+%    \caption{
+%        Count sensitivity on the same 50 validation frames, showing (a) location Chamfer distance, (b) object hit rate, (c) position-only F1, and (d) position-only precision--recall.
+%        Filled markers indicate each model's results before adjusting the generated count, and the dashed vertical lines in (a)--(c) represent the observed mean count.
+%        In (d), crosses indicate count-sweep settings, numerical annotations give selected counts, and dashed curves indicate constant F1 levels, labeled on the right axis.
+%        Increasing the generated count improves Chamfer distance, object hit rate, and F1 levels.
+%        When compared at similar generated counts, the methods exhibit broadly similar curves.
+%        C3P-dar-RN50 nevertheless overall achieves slightly better spatial fidelity, object coverage, and positional correspondence.
+%    }
+%    \label{fig:count_sweep}
+%\end{figure}
+
+% \subsubsection{Mark Fidelity}
+% Doppler fidelity improves over the released RadarGen checkpoint: DINOv3 lowers MMD from \(0.311\) to \(0.102\) and MAE from \(3.17\) to \(1.79\,\mathrm{m\,s^{-1}}\). RCS MMD also improves with continued training, from \(0.272\) at step 15k to \(0.108\) at the final checkpoint, but remains above RadarGen’s \(0.087\). RCS MAE is lower for DINOv3 (\(5.07\) vs. \(6.05\,\mathrm{dBsm}\)).
+
+% \subsubsection{Foreground Fidelity}
+% RadarGen achieves higher object hit rate (0.784 versus 0.755) and density similarity (0.459 versus 0.422) than DINOv3-Transformer, together with slightly lower foreground location Chamfer distance. However, the SS50 count sweep suggests that sampling density partly explains this gap: at the ground-truth mean count, hit rates are nearly identical and foreground geometry is broadly comparable. Class-specific MMD shows mixed results, with RadarGen performing better in RCS fidelity and our predictors achieving lower location or Doppler MMD for some object classes.
+
+% RadarGen also achieves slightly lower foreground location Chamfer distance than our predictors. This comparison is conditional on both clouds containing points within an object footprint; missed objects are excluded, and the evaluated box sets differ between methods. Foreground Chamfer must therefore be interpreted alongside hit rate and density similarity.
+
+% Class-specific MMD reveals a more mixed picture. RadarGen obtains the lowest RCS MMD for all three classes and the lowest location and Doppler MMD for cars. Our SANA-based predictor achieves the lowest location MMD for trucks and trailers, while DINOv3-Transformer achieves the lowest Doppler MMD for those classes. These results indicate that the remaining foreground gap is not uniform across geometry, marks, and object categories. Qualitative examples illustrate differences in object coverage and the allocation of returns within object footprints.
+
+% \subsubsection{Downstream Object Detection}
+% We evaluate the utility of the generated radar point clouds for downstream object detection using VoxelNeXt.
+% DINOv3-Transformer achieves the strongest performance among our generated clouds, with an mAP of \(0.129\) and an NDS of \(0.329\), compared with \(0.084\) and \(0.281\), respectively, for the released RadarGen checkpoint. 
+% Both remain below real radar, which achieves an mAP of \(0.384\) and an NDS of \(0.486\).
+
+% Figure~\ref{fig:downstream_detection} illustrates both the detector’s limitations and the utility of our generated clouds. VoxelNeXt misses some annotated vehicles and does not always localize the detected boxes precisely, even on real radar. On the generated cloud, it nevertheless detects several annotated vehicles, with predictions broadly consistent with those from real radar.
+
+% \subsubsection{Runtime and Model Size}
+% The DINOv3-Transformer has 239.9M parameters, roughly one-third of the released RadarGen model’s 751.1M, and generates a point cloud in \(0.257\) s per frame. RadarGen takes \(1.069\) s per frame, while the SANA-based predictor takes \(0.245\) s. The compact-neck variant reduces the parameter count further to 80.6M, with a generation latency of \(0.360\) s per frame. These timings use precomputed conditioning and were not measured under hardware-controlled conditions. They also exclude camera-derived BEV-conditioning preprocessing, which is excluded here because all models use the same conditioning maps.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+% \subsection{Model Efficiency}
+% \label{sec:efficiency}
+
+% Table~\ref{tab:detection_efficiency} reports model size and generation latency with precomputed BEV conditioning.
+% We count the complete prediction network: the transformer backbone and output decoder or head for DiT-based models, and the backbone, modality adapters, transformer neck, and prediction head for DINOv3-based models.
+% RadarGen's reported approximately 592 million parameters describe its diffusion transformer, whereas our count additionally includes its output decoder, yielding 751.1 million parameters.
+% The trainable output decoders of our DiT-based predictors are likewise included.
+% We exclude the frozen conditioning encoders, the Gemma text encoder, and the shared networks used to construct BEV conditioning maps.
+% Gemma's fixed empty-prompt embedding can be precomputed, although the measured implementations execute text encoding where applicable.
+
+% Under this accounting, DINOv3-Transformer uses approximately 68\% fewer prediction-network parameters than RadarGen and achieves a $4.2\times$ lower measured generation latency.
+% Compact DINO reduces the parameter count further to 80.6 million, but does not reduce measured latency, demonstrating that parameter savings do not translate directly into runtime savings.
+% DiT--PPP achieves the lowest measured latency, whereas retaining the DC-AE output decoder increases parameter count and mean latency.
+
+% These measurements exclude conditioning-map construction, which remains a substantial shared deployment cost.
+% Timing differences reflect the measured implementations and execution conditions; they should not be interpreted as a controlled comparison of architectural efficiency.
+
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+% \subsection{Ablation Study}
+% \label{sec:ablations}
+% Pretrained DINOv3 with the full 12-layer, 1152-wide Transformer neck achieves higher F1 than the randomly initialized counterpart ($0.306$ versus $0.286$), suggesting that visual pretraining remains useful despite the different appearance of BEV maps.
+% Their earlier task-training histories differ, however, preventing a strictly isolated pretraining comparison.
+
+% Compressing the neck reduces the total parameter count from $239.9$\,M to $80.6$\,M while achieving the lowest spatial Chamfer distance ($1.605$) and count MAE ($149.2$).
+% Its F1 remains competitive at $0.297$, but weaker RCS distribution matching and lower VoxelNeXt mAP ($0.0770$ versus $0.1294$) show that these generation gains do not translate uniformly to downstream detection.
+
+% The SANA-based predictor improves F1 over released RadarGen ($0.272$ versus $0.239$), showing that the original decoder remains viable with the adapted interface and field-prediction objective.
+% This comparison does not isolate the effects of bottleneck removal and the changed objective.
+
+% Overall, pretrained DINOv3 combined with the substantial additional 12-layer Transformer neck provides the strongest correspondence and available downstream detection results.
+% The compact variant nevertheless offers a substantial parameter reduction with competitive generation quality, indicating that the full neck's capacity is more clearly justified by downstream detection than by every generation metric.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+% \subsection{Discussion}
+% \label{sec:discussion}
+
+% The results support the PPP objective as a suitable formulation for radar point prediction. Its likelihood accounts for both the number of detections and their spatial locations. This count supervision is reflected in the results: DINOv3-Transformer generates 1,027 points per frame, close to the observed mean of 1,124, and has a count MAE of 167. RadarGen generates 1,758 points per frame and has a count MAE of 643.
+
+% This improvement in count fidelity does not come at the cost of spatial quality. DINOv3-Transformer performs comparably to RadarGen in location Chamfer distance and improves on point-cloud IoU and location MMD. It also achieves higher distance--attribute precision and F1, although its recall is slightly lower. Visual inspection of generated point clouds supports this quantitative comparison: the spatial structures are broadly similar, despite the difference in point count.
+
+% The oversampling sweep helps explain why count needs to be evaluated separately. Increasing the generated count can improve recall, object hit rate, and IoU, and can reduce Chamfer distance over the tested range, even as count error grows. Thus, these metrics can make oversampling advantageous under metric-based comparison or model selection. RadarGen's high generated count is consistent with this sensitivity. The PPP objective directly includes a count term, so increasing the count away from the observations is penalized rather than treated as a free way to improve coverage.
+
+% Mark and object-level results are mixed. DINOv3--PPP achieves substantially lower Doppler MMD than RadarGen (\(0.102\) vs. \(0.311\)), while its RCS MMD remains higher (\(0.108\) vs. \(0.087\)), despite improving from \(0.272\) at the intermediate checkpoint. RadarGen also scores higher on object hit rate and density similarity. These box-level metrics provide useful complementary evidence, but should be interpreted alongside their sensitivity to the number of generated points.
+
+% VoxelNeXt reveals a different picture from the coverage metrics: despite generating substantially fewer points and matching the observed count more closely, DINOv3--PPP achieves markedly higher detection scores than RadarGen (mAP/NDS \(0.129/0.329\) vs. \(0.086/0.281\)). This suggests that oversampling does not improve—and may even hinder—downstream detection. This underscores the value of the PPP loss, which directly supervises both the spatial distribution of detections as well as their count—both meaningful and essential for realistic radar point-cloud generation.
+
+% DINOv3--PPP has 239.9M parameters, roughly one-third of RadarGen’s 751.1M, yet achieves stronger VoxelNeXt detection scores. The compact-neck variant reduces the parameter count further to 80.6M—about one-ninth of RadarGen—while achieving lower count MAE and Chamfer distance than the baseline. These results show that competitive radar point-cloud prediction is possible with substantially smaller architectures.

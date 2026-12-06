@@ -1,0 +1,59 @@
+\section*{Limitations}
+\label{sec:limitations}
+Even though our model follows a consistent statistical point process formulation, the independent Poisson model cannot represent the physical configuration properties of radar: Sampled points can occur arbitrarily close while physical radar points come at certain 3-dimensional spatial separation.
+This can introduce a domain gap between real radar and sampled signals leading to potential improvement in object detection through implementation of repelling Gibbs interactions.
+On a related note, our conditional RCS/Doppler distributions are unimodal (Laplacian) which does not need to be correct, particularly in our free Poisson model.
+
+% Moreover, our implementations use the camera-conditioning preprocessing which is computationally heavy and can be circumvented by eliminating pre-processing from camera input.
+
+
+\section{Conclusion}
+\label{sec:conclusion}
+We have introduced and benchmarked C3P-dar, a camera-to-radar generation model derived from the theory of spatial Poisson point processes.
+As such, it models concretely the spatial distribution and the statistically expected number of radar points together with radar cross-section and Doppler attributes.
+Our model formulation allows for likelihood-based training, jointly supervising point location distribution and radar attributes and can be trained end-to-end with little architectural constraints.
+Our model shows state-of-the-art performance on existing evaluation protocols.
+We also introduced an extension to the existing protocol which sheds light on performance dimensions which have escaped previous investigations.
+C3P-dar shows superior results in numerical evaluations %, qualitative visual inspection
+and in enabling improved downstream object detection performance.
+
+% Detection count is a measured property of the radar observation, not merely a parameter controlling sampling density
+
+% We presented a camera-conditioned radar generation model based on Poisson point-process intensity and directly supervised radar marks.
+% The likelihood jointly supervises detection count and spatial distribution, while generation requires a single field prediction followed by point-process sampling.
+% Our final DINOv3 model substantially improves point-count accuracy relative to RadarGen while retaining competitive spatial quality and improving object-detection performance.
+% The comparison with an intermediate checkpoint further shows why count fidelity must be evaluated alongside established correspondence metrics.
+
+% A smaller prediction architecture reduces generation time, but the shared camera-preprocessing pipeline remains computationally expensive.
+% Future work should investigate direct conditioning on calibrated multi-view camera sequences and validate the intensity-based regional count and void probabilities.
+% These would extend the model beyond sampled point clouds toward probabilistic prediction of radar observations.
+
+% The shared conditioning representation remains a substantial limitation.
+% Its depth, semantic, and motion estimates provide strong spatial priors, but their computation dominates the published end-to-end runtime.
+% Our generation-stage improvements do not remove this cost.
+% Direct conditioning on calibrated camera images is therefore an important next step, with multi-view geometry, temporal correspondence, and positional encoding requiring further investigation.
+
+% The predicted intensity also supports probabilistic queries without sampling a point cloud.
+% Its integral over a region gives the expected number of detections, while the void probability
+% \begin{equation}
+% P(N(A)=0\mid C)
+% =\exp\!\left[-\Lambda_\theta(A\mid C)\right]
+% \end{equation}
+% quantifies the probability of observing no radar detections in that region.
+% This provides a basis for void-space probability estimation in the radar observation domain and suggests a direction for future work on camera--radar consistency and navigation.
+% Interpreting these probabilities as obstacle-free space would additionally require accounting for missed detections and validating their calibration.
+
+% The PPP provides a tractable observation model but does not describe all dependencies in radar measurements.
+% Conditional on the camera-derived input, it assumes independent counts in disjoint regions and fixes count variance to the mean.
+% Correlations caused by shared scattering structures or unobserved scene properties may therefore remain unexplained.
+% Although training preserves individual detection coordinates and marks, field evaluation and sampling use a spatial grid.
+% Detections within one cell consequently share the same predicted marks and sampled coordinates.
+
+% The spatial and mark losses also operate on different numerical scales.
+% Their relative weighting may affect the balance between count prediction, localization, and attribute accuracy.
+% We use unit weights here and leave a systematic assessment of this balance to future work.
+
+% Its loss accepts a sparse, variable-length list of detection coordinates and marks, without first converting the targets into smoothed density images or interpolated attribute maps.
+% The likelihood explicitly supervises both the expected number of detections and their spatial distribution.
+
+% They also exclude camera-derived BEV-conditioning preprocessing, which RadarGen reports takes approximately 9 s per frame and dominates its end-to-end inference time~\cite{borreda2026radargen}.
